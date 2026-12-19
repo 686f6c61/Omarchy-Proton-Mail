@@ -1,0 +1,19 @@
+{
+  "unread": {
+    "one": "%1 messaggio non letto",
+    "other": "%1 messaggi non letti"
+  },
+  "status.closed": "Proton Mail non è aperto",
+  "status.caughtUp": "Posta in regola",
+  "tooltip.caughtUp": "Proton Mail: posta in regola",
+  "message.noSubject": "(nessun oggetto)",
+  "message.unknownSender": "Mittente sconosciuto",
+  "messages.none": "Nessun messaggio recente",
+  "messages.signIn": "Accedi a Proton Mail per vedere i tuoi messaggi",
+  "messages.reopen": "Chiudi Proton Mail e aprilo da qui per vedere i tuoi messaggi",
+  "action.open": "Apri Proton Mail",
+  "action.show": "Mostra Proton Mail",
+  "setting.notify": "Avvisa dei nuovi messaggi",
+  "setting.messages": "Mostra i messaggi recenti",
+  "setting.messages.description": "Legge mittente, oggetto e ora dalla finestra di Proton Mail aperta da questo widget"
+}

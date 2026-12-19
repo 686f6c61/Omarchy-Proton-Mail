@@ -1,0 +1,18 @@
+{
+  "unread": {
+    "other": "%1 封未读邮件"
+  },
+  "status.closed": "Proton Mail 未打开",
+  "status.caughtUp": "收件箱已处理完毕",
+  "tooltip.caughtUp": "Proton Mail：已全部处理",
+  "message.noSubject": "（无主题）",
+  "message.unknownSender": "未知发件人",
+  "messages.none": "没有最近的邮件",
+  "messages.signIn": "登录 Proton Mail 以查看邮件",
+  "messages.reopen": "请关闭 Proton Mail 并从此处重新打开以查看邮件",
+  "action.open": "打开 Proton Mail",
+  "action.show": "显示 Proton Mail",
+  "setting.notify": "新邮件通知",
+  "setting.messages": "显示最近的邮件",
+  "setting.messages.description": "从本小组件打开的 Proton Mail 窗口读取发件人、主题和时间"
+}

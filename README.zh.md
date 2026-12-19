@@ -1,146 +1,172 @@
-# Omarchy Proton Mail 通知插件
+# Omarchy Proton Mail
 
 [English](README.md) | [Español](README.es.md) | [Français](README.fr.md) | [Deutsch](README.de.md) | [Italiano](README.it.md) | **中文**
 
-一个 [Omarchy](https://omarchy.org) shell 插件，在状态栏中（右上角、系统托盘旁）显示你的 **Proton Mail 未读邮件数**，点击时下拉展示**最近的邮件列表**，并在有新邮件到达时弹出桌面通知。
+一个 [Omarchy](https://omarchy.org) shell 插件：在状态栏显示 **Proton Mail
+未读邮件数**，新邮件到达时发送**桌面通知**；如果你开启，还可以在面板中列出
+**最近的邮件**。
 
-无需浏览器扩展，也无需 Proton Mail Bridge —— 支持**免费和付费 Proton 账户**，以及任何基于 Chromium 的浏览器（Brave、Chrome、Chromium、Edge）。
+无需浏览器扩展，无需 Proton Mail Bridge。免费和付费 Proton 账户均可使用。
+已在 Omarchy 4.6 上测试。
 
-小部件支持 **English、Español、Français、Deutsch、Italiano 和中文**（默认为 English），并且一切都可以配置 —— 轮询间隔、下拉列表大小、标题昵称、通知、语言 —— 均可通过 `omarchy bar set` 即时生效。
-
-## 截图
-
-![最近邮件下拉列表](screenshots/dropdown.jpg)
-
-![状态栏中的小部件提示](screenshots/widget-tooltip.jpg)
-
-## 工作原理
-
-```
-Proton Mail webapp (dedicated browser profile, --app window)
-title: "(3) Inbox | … | Proton Mail"
-        │
-        ├─ hyprctl clients -j ──► omarchy-protonmail-unread ──► badge 󰇮 N + notification
-        │   (window titles)          (every intervalSec)
-        │
-        └─ --remote-debugging-pipe ──► omarchy-protonmail-broker ──► 最近 N 封邮件下拉 +
-            (CDP 通过继承的 fd 3/4，               (唯一的 CDP 客户端，        外部链接在默认浏览器
-             完全没有 TCP 调试端口)                  unix socket API + 扫描)   中打开
-```
-
-- **未读数量**：Proton Mail 会把它以 `(N)` 的形式放进页面标题，而
-  Hyprland 通过 `hyprctl clients -j` 暴露窗口标题。无论是 webapp 窗口
-  *还是*任何显示 Proton Mail 的普通浏览器标签页都可以工作。
-- **最近邮件**：webapp 通过 `omarchy-protonmail-broker` 以
-  `--remote-debugging-pipe` 启动，浏览器通过从 broker 继承的文件描述符
-  进行 CDP 通信 —— 没有任何 TCP 调试端口（固定或随机都没有）可供其他
-  进程连接。broker 通过 unix socket（SO_PEERCRED 认证）向
-  `omarchy-protonmail-recent` 提供截断后的收件箱行 —— 只使用 Python
-  标准库，无需安装其他任何东西。
-- **外部链接**：broker 还会扫描标签页列表，把主机不在 Proton 精确
-  允许列表中的标签页在默认浏览器（你的主配置，带有 cookie 和登录
-  会话）中打开，并在 webapp 中将其关闭。
+![显示最近邮件的面板](preview.png)
 
 ## 安装
 
 ```bash
-git clone https://github.com/686f6c61/Omarchy-Proton-Mail.git
-cd Omarchy-Proton-Mail
-./install.sh
+omarchy plugin add https://github.com/686f6c61/Omarchy-Proton-Mail --enable
 ```
 
-安装程序会：
+仅此一步：插件完全位于自己的文件夹中
+（`~/.config/omarchy/plugins/io.github.686f6c61.proton-mail/`），不会向其他
+位置复制任何文件，也不会改动其他配置。不需要管理员权限。
 
-1. 下载 Proton 图标，并创建一个 **"Proton Mail" webapp** 启动器
-   （`omarchy webapp install`），使用独立配置 + CDP 端口。
-2. 将 `omarchy-protonmail-unread` 和 `omarchy-protonmail-recent` 安装到
-   `~/.local/share/omarchy-protonmail/`。
-3. 将 shell 插件安装到 `~/.config/omarchy/plugins/686f6c61.proton-mail/`。
-4. 在状态栏的**右侧区域**启用小部件（先备份
-   `~/.config/omarchy/shell.json`），然后重启 shell。
-5. 询问你的**语言**和可选的**昵称**（交互式）。非交互式替代方式：
-   `./install.sh --language es --nickname "My mail"`
+点击小组件并选择**打开 Proton Mail**。它会以 Web 应用窗口的形式打开，并使用
+独立的浏览器配置文件，因此只需登录一次，且与你的主浏览器互不影响。
 
-然后从应用启动器（SUPER + SPACE）启动 **Proton Mail** 并登录。
-独立配置意味着你只需登录一次，且与主浏览器互不影响。
+### 依赖
 
-## 使用方法
+除浏览器外，其余均随 Omarchy 提供：
 
-- **左键点击小部件**：下拉显示最近 N 封邮件（发件人、主题、时间；
-  未读邮件加粗显示）。点击某封邮件即可跳转到 Proton Mail 窗口 —— 会聚焦
-  已有的窗口，绝不重复打开。
-- 下拉列表顶部显示 Proton Mail 标志，底部有一个**暂停通知**开关，
-  可实时切换 `notify` 设置。
-- 在邮件中点击的链接会在你的**默认浏览器**（主配置）中打开，而不是
-  webapp 的独立配置。
-- 当 `recentCount: "0"` 时，下拉列表被禁用，左键点击仅聚焦
-  Proton Mail 窗口（纯通知模式）。
-- **右键/中键点击**：立即刷新。
-- 点击通知也会打开/聚焦 Proton Mail。
+- 一个基于 Chromium 的浏览器（Brave、Chrome、Chromium、Edge、Vivaldi、Opera
+  或 Helium），用于打开 Web 应用。如果你的默认浏览器是其中之一，则使用它。
+- `python3`（仅标准库）、`jq` 和 `hyprctl`。
 
-小部件状态（启用期间始终可见）：
+### 可选：应用启动器条目
 
-| 状态                 | 含义                           |
-|----------------------|--------------------------------|
-| 󰇯 暗淡               | Proton Mail 窗口未打开         |
-| 󰇯 正常               | 已打开，无未读邮件             |
-| 󰇮 N（强调色）        | N 封未读 —— 已发出通知         |
-| 󰇮 99+（强调色）      | 超过 99 封未读                 |
+通过小组件即可打开 Proton Mail。如果还想让它出现在应用启动器
+（SUPER + 空格）中，请自行创建条目：
+
+```bash
+P=~/.config/omarchy/plugins/io.github.686f6c61.proton-mail
+omarchy webapp install "Proton Mail" https://mail.proton.me \
+  "$P/assets/proton-mail.png" "$P/bin/omarchy-protonmail-focus-or-launch"
+```
+
+如果你使用邮件列表（见下文），请在最后一个带引号的参数内追加
+` --messages`。
+
+## 使用
+
+- **左键或右键单击**：打开面板。面板显示当前状态、一行用于打开或聚焦
+  Proton Mail 的条目，以及两个开关。
+- **中键单击**：直接打开或聚焦 Proton Mail。已有窗口会被聚焦，不会重复打开。
+- **键盘**（面板打开时）：上/下移动，回车激活，Esc 关闭。
+- 点击通知同样会聚焦 Proton Mail。
+
+| 小组件               | 含义                             |
+|----------------------|----------------------------------|
+| 󰇯 变暗               | Proton Mail 未打开               |
+| 󰇯 正常               | 已打开，没有未读                 |
+| 󰇮 N（高亮）          | N 封未读邮件                     |
+| 󰇮 99+（高亮）        | 未读超过 99 封                   |
+
+在垂直状态栏上，小组件只显示图标；数量由高亮和提示文字体现。
+
+小组件实时跟随 Omarchy 的语言设置（Setup > Region > Language）。内置
+English、Español、Français、Deutsch、Italiano 和 简体中文；其他语言回退到
+英语。翻译是 `i18n/` 中的普通 JSON 文件，欢迎贡献新的翻译。
+
+## 工作原理
+
+**未读计数。** Proton Mail 会把它写在页面标题中——
+`(3) Inbox | you@example.org | Proton Mail`——而合成器本来就会把窗口标题报告
+给 shell。小组件直接从那里读取：停留在状态栏时没有轮询、没有定时器，也没有
+辅助进程。任何窗口都算数：Web 应用、显示 Proton Mail 的普通浏览器标签页，
+或者 Proton 的桌面应用（如果其标题带有计数）。
+
+**通知。** 计数增加时发送一条通知。打开 Proton Mail 时已有的未读邮件不会
+触发通知。
+
+**最近的邮件（可选，默认关闭）。** 在面板中打开*显示最近的邮件*，然后关闭
+Proton Mail 并从小组件重新打开。在此模式下，Web 应用由
+`bin/omarchy-protonmail-broker` 以 `--remote-debugging-pipe` 启动：浏览器
+通过从 broker 继承的两条管道传输 DevTools 协议，因此**不存在任何调试端口**
+（无论固定还是随机）可供其他程序连接。broker：
+
+- 在你的运行时目录中的 unix 套接字上只响应一种只读请求
+  （`$XDG_RUNTIME_DIR/omarchy-protonmail/broker.sock`，位于 0700 目录内，
+  权限 0600，并通过 `SO_PEERCRED` 检查对端）：最近几行的发件人、主题、时间
+  和未读标记，均经过截断。不提供邮件正文和 Cookie，也无法在页面中执行任何
+  代码；
+- 该请求由 `bin/omarchy-protonmail-recent` 发出，小组件仅在面板打开或计数
+  变化时运行它；
+- 把你在邮件中点击的链接转交给默认浏览器，使其在你的主配置文件中打开。
+  应用自身的窗口永远不会被关闭，因此通过身份提供商登录可以正常进行。
+
+以你的用户身份运行的所有进程都处于这一边界之内——Linux 桌面就是这样工作的
+——所以这项功能需要你主动开启，而不是默认启用。开关关闭时，上述内容都不会
+运行：Proton Mail 只是一个普通的 Web 应用窗口，插件只读取它的标题。
+
+邮件内容由发件人撰写。它在三个层面（broker、客户端、小组件）被限制长度，
+并且始终只以纯文本绘制。
 
 ## 设置
 
-最快的方式是使用 `omarchy bar set` 命令（即时生效，无需重启）：
+面板中的两个开关在点击时即被保存。所有设置也可以在终端中实时修改：
 
 ```bash
-omarchy bar set 686f6c61.proton-mail recentCount 7
-omarchy bar set 686f6c61.proton-mail nickname "My mail"
-omarchy bar set 686f6c61.proton-mail language es
-omarchy bar set 686f6c61.proton-mail intervalSec 10
-omarchy bar set 686f6c61.proton-mail notify false
+omarchy bar set io.github.686f6c61.proton-mail notify false
+omarchy bar set io.github.686f6c61.proton-mail showMessages true
+omarchy bar set io.github.686f6c61.proton-mail recentCount 7
+omarchy bar set io.github.686f6c61.proton-mail nickname "我的邮箱"
 ```
 
-你也可以直接在 `~/.config/omarchy/shell.json` 中内联编辑小部件条目：
-
-```json
-{ "id": "686f6c61.proton-mail", "intervalSec": 5, "recentCount": "5", "notify": true, "nickname": "", "language": "en" }
-```
-
-- `intervalSec`（2–60，默认 5）：未读数量的轮询间隔。
-- `recentCount`（0–20，默认 5）：下拉列表中显示的邮件数。`0`
-  会禁用下拉列表（仅通知）。
-- `notify`（默认 true）：未读数量增加时发送桌面通知。
-- `nickname`（默认为空）：当没有未读邮件时下拉列表标题的自定义文本。
-  留空则显示默认的 "All caught up"。
-- `language`（`en`/`es`/`fr`/`de`/`it`/`zh`，默认 `en`）：小部件、
-  下拉列表和通知的语言（English、Español、Français、Deutsch、
-  Italiano、中文）。
+- `notify`（默认 `true`）：计数增加时发送桌面通知。
+- `showMessages`（默认 `false`）：列出最近的邮件，如上所述。
+- `recentCount`（1–20，默认 5）：列出的邮件数量。
+- `nickname`（默认空）：没有未读邮件时面板标题显示的文字，用于替代
+  “收件箱已处理完毕”。
 
 ## 故障排除
 
-- **安装后小部件未出现**：运行 `omarchy restart shell`（QML 加载器会
-  缓存针对插件 URL 的失败记录；重启 shell 可以清除它们）。
-- **开发时小部件不响应 QML 修改**：同样的原因 —— inotify 热重载可能
-  一直在为该插件 URL 提供缓存的字节码。编辑插件文件后运行
-  `omarchy restart shell`。
-- **下拉列表显示登录行**：请在 "Proton Mail" webapp 窗口内登录（独立
-  配置拥有自己的会话）。
-- **已登录但下拉列表为空**：提取逻辑可能需要针对你的 Proton 版本进行
-  调整 —— 运行
-  `~/.local/share/omarchy-protonmail/omarchy-protonmail-recent --dump`
-  并附上输出提交 issue。
-- 未读角标依赖于 Proton Mail 的 `(N)` 页面标题格式；匹配逻辑位于
-  `bin/omarchy-protonmail-unread`。
+- **面板提示关闭 Proton Mail 并从此处打开**：当前窗口不是以邮件列表模式
+  启动的。关闭它并使用小组件打开。
+- **面板提示登录**：请在 Proton Mail 窗口中登录；它的配置文件有独立的会话。
+- **计数一直为零**：计数读取自窗口标题开头的 `(N)`。可用
+  `hyprctl clients -j | jq '.[].title'` 检查标题。
+- **已登录但列表为空**：Proton 修改了页面。请提交 issue；选择器位于
+  `bin/omarchy-protonmail-broker`。
+- **什么都没有打开**：未找到基于 Chromium 的浏览器。可用
+  `omarchy install browser chromium` 安装一个。
 
-## 卸载
+## 从 1.x 升级
+
+版本 2 使用新的插件 ID，并且不再使用 `install.sh`。请先移除旧版本；你的
+Proton Mail 会话会被保留。
 
 ```bash
+omarchy plugin remove 686f6c61.proton-mail --yes
+rm -f ~/.local/share/omarchy-protonmail/omarchy-protonmail-* ~/.local/share/omarchy-protonmail/proton-mail.*
 omarchy webapp remove "Proton Mail"
-rm -rf ~/.config/omarchy/plugins/686f6c61.proton-mail ~/.local/share/omarchy-protonmail
-# then remove the { "id": "686f6c61.proton-mail" } entry from ~/.config/omarchy/shell.json
-# (or restore the shell.json.bak.<timestamp> backup created by install.sh)
-omarchy restart shell
+```
+
+然后按上文安装。`language` 和 `intervalSec` 设置已移除：小组件跟随 Omarchy
+的语言，并且不再轮询。
+
+## 移除
+
+```bash
+omarchy plugin remove io.github.686f6c61.proton-mail --yes
+```
+
+如需同时删除 Proton Mail 的浏览器配置文件（你的会话）和可选的启动器条目：
+
+```bash
+rm -rf ~/.local/share/omarchy-protonmail
+omarchy webapp remove "Proton Mail"
+```
+
+## 开发
+
+```bash
+node --test tests/
+python3 -m unittest discover -s tests
+omarchy plugin validate .
+omarchy agent look plugin . --set unread=3 --set mailOpen=true
 ```
 
 ## 许可证
 
-[MIT](LICENSE) © 686f6c61 <github@00b.tech>
+[MIT](LICENSE) © 686f6c61 <github@00b.tech>。Proton Mail 是 Proton AG 的商标；
+本项目与 Proton 无关联，也未获得其认可。

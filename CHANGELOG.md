@@ -5,6 +5,67 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.0.0] - 2026-12-19
+
+Rewrite for current Omarchy (4.5/4.6, Qt 6.12) and the plugin guidelines. The
+plugin ID changes, so this is a fresh install: see "Upgrading from 1.x" in the
+README.
+
+### Changed
+
+- **New plugin ID `io.github.686f6c61.proton-mail`.** The marketplace retired
+  the old `686f6c61.proton-mail` listing and retired IDs cannot be reused.
+- **Installs with `omarchy plugin add`.** The plugin is self-contained in its
+  folder: helpers and assets are resolved relative to it, and `install.sh` is
+  gone. Nothing is copied to `~/.local/share` any more except the browser
+  profile the web app creates, and no configuration is edited on install.
+- **No polling.** The unread count is read from the window titles the shell
+  already receives from the compositor, replacing a `hyprctl` + `jq` process
+  every 5 seconds. `omarchy-protonmail-unread` and the `intervalSec` setting
+  are removed.
+- **The message list is opt-in.** A new `showMessages` setting (off by
+  default, with a switch in the panel) decides whether Proton Mail is opened
+  through the broker. With it off the web app is a plain window with no
+  DevTools channel of any kind.
+- **Translations follow Omarchy's language live**, from `i18n/*.json` through
+  `Commons.Translations`, with real plural forms and localized digits. The
+  `language` setting is removed.
+- The panel is built lazily, has keyboard navigation, shows sender and subject
+  on separate lines, and replaces "Pause notifications" with a positive
+  "Notify about new mail" switch.
+- Opening Proton Mail with mail already waiting no longer raises a
+  notification; only an increase while it is open does.
+- Diagnostics from the helpers are in English.
+
+### Fixed
+
+- Colors resolve again on Qt 6.12: `Color` is qualified as `Commons.Color`
+  (the unqualified name is shadowed by Qt's own type and evaluated to
+  `undefined`).
+- A page that merely mentions Proton Mail in its title, such as "Proton Mail
+  review (2024)", is no longer counted as 2024 unread messages. Only titles
+  that end in "Proton Mail" match, and only a count at the very start of the
+  title is read.
+- The web app opens when Omarchy's default browser entry is its own wrapper
+  (`omarchy-browser.desktop`); the browser is now resolved the way
+  `omarchy-launch-webapp` does it. A missing Chromium-based browser is
+  reported instead of failing silently.
+- The broker no longer closes the app's own window when a sign-in flow takes
+  it to an identity provider on another host; only additional tabs are
+  forwarded to the default browser.
+- Forwarded links no longer leave zombie `xdg-open` processes behind.
+- Every text element is drawn as plain text, including the header that shows
+  the `nickname` setting.
+- The widget handles a vertical bar (glyph only; the count is in the tooltip).
+
+### Added
+
+- `preview.png` in the repository root for the marketplace listing.
+- Tests for the count, the reply normalization (including markup-shaped
+  input), the broker's host allowlist and tab sweep, the catalogs and the
+  repository rules, run in CI.
+- `license` in the manifest.
+
 ## [1.1.5] - 2026-08-30
 
 Fourth marketplace review round: cross-uid path in the client and an honest

@@ -30,9 +30,16 @@ The broker refuses to start without a trusted per-user XDG_RUNTIME_DIR, and
 creates/opens its subdirectory, lock and socket relative to a validated
 directory descriptor without following symlinks.
 
-The broker sweeps the target list ~1.4s and forwards any page tab whose host
-is outside the exact Proton allowlist to the default browser (xdg-open),
-closing it in the webapp.
+The broker sweeps the target list every 0.7 s and forwards any page tab
+other than the app's own window whose host is outside the exact Proton
+allowlist to the default browser (xdg-open), closing it in the webapp. The
+app window itself is never closed, so a sign-in that leaves Proton for an
+identity provider and comes back keeps working.
+
+With --plain the broker does none of this: it starts the same web app on the
+same dedicated profile without any DevTools channel and replaces itself with
+the browser. That is the widget's default; the brokered mode is what the
+"List recent messages" setting turns on.
 
 Stdlib only. Exits when the browser dies or on SIGTERM, removing the socket
 and terminating the browser.
@@ -189,32 +196,73 @@ class CdpPipe:
             pass
 
 
-def browser_binary():
-    """Mirror omarchy-launch-webapp's browser resolution."""
-    try:
-        desktop = subprocess.run(
-            ["xdg-settings", "get", "default-web-browser"],
-            capture_output=True, text=True, timeout=5).stdout.strip()
-    except (OSError, subprocess.SubprocessError):
-        desktop = ""
-    known = ("google-chrome", "brave", "microsoft-edge", "opera", "vivaldi", "helium")
-    if not desktop.startswith(known):
-        desktop = "chromium.desktop"
-    home = os.path.expanduser("~")
-    for base in (home + "/.local/share/applications",
-                 home + "/.nix-profile/share/applications",
-                 "/usr/share/applications"):
+CHROMIUM_BROWSERS = ("chromium", "google-chrome", "brave", "microsoft-edge",
+                     "opera", "vivaldi", "helium")
+FALLBACK_BROWSERS = ("google-chrome.desktop", "chromium.desktop",
+                     "brave-browser.desktop")
+
+
+def default_browser():
+    """The default browser's desktop entry name, as Omarchy reports it."""
+    for command in (["omarchy-cmd-default-browser"],
+                    ["xdg-settings", "get", "default-web-browser"]):
         try:
-            with open(os.path.join(base, desktop)) as f:
+            name = subprocess.run(command, capture_output=True, text=True,
+                                  timeout=5).stdout.strip()
+        except (OSError, subprocess.SubprocessError):
+            continue
+        if name:
+            return name
+    return ""
+
+
+def desktop_exec(entry):
+    """The program a desktop entry starts, or None when it is not installed."""
+    data_home = os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share")
+    data_dirs = os.environ.get("XDG_DATA_DIRS") or "/usr/local/share:/usr/share"
+    for base in [data_home] + data_dirs.split(":"):
+        try:
+            with open(os.path.join(base, "applications", entry)) as f:
                 for line in f:
                     if line.startswith("Exec="):
-                        return line[5:].strip().split()[0]
+                        words = line[5:].split()
+                        return words[0] if words else None
         except OSError:
             continue
-    return "chromium"
+    return None
 
 
-def launch_browser():
+def browser_binary():
+    """Mirror omarchy-launch-webapp's browser resolution: the default browser
+    when it is Chromium-based, otherwise the first installed fallback. Returns
+    None when there is no Chromium-based browser to open the web app with."""
+    candidates = list(FALLBACK_BROWSERS)
+    default = default_browser()
+    if default.startswith(CHROMIUM_BROWSERS):
+        candidates.insert(0, default)
+    for entry in candidates:
+        program = desktop_exec(entry)
+        if program:
+            return program
+    return None
+
+
+def browser_command():
+    program = browser_binary()
+    if not program:
+        message = "A Chromium-based browser is needed (Brave, Chrome, Chromium)"
+        try:
+            subprocess.run(["omarchy-notification-send", "-g", "\U000f01ee",
+                            "Proton Mail", message], timeout=5,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except (OSError, subprocess.SubprocessError):
+            pass
+        raise SystemExit("omarchy-protonmail-broker: %s" % message)
+    os.makedirs(PROFILE_DIR, mode=0o700, exist_ok=True)
+    return [program, "--app=" + MAIL_URL, "--user-data-dir=" + PROFILE_DIR]
+
+
+def launch_browser(command):
     """Spawn the webapp with CDP on inherited fds 3/4; return (proc, CdpPipe)."""
     cmd_r, cmd_w = os.pipe()  # broker -> browser (fd 3 in the child)
     rsp_r, rsp_w = os.pipe()  # browser -> broker (fd 4 in the child)
@@ -230,10 +278,7 @@ def launch_browser():
     # step — so 3 and 4 must be in pass_fds too, or the dup2 targets get
     # closed whenever the pipe ends didn't already land on 3/4 by luck.
     proc = subprocess.Popen(
-        [browser_binary(),
-         "--app=" + MAIL_URL,
-         "--user-data-dir=" + PROFILE_DIR,
-         "--remote-debugging-pipe"],
+        command + ["--remote-debugging-pipe"],
         pass_fds=(cmd_r, cmd_w, rsp_r, rsp_w, 3, 4),
         preexec_fn=setup_fds,
         start_new_session=True,
@@ -260,19 +305,33 @@ def page_targets(cdp):
     return [t for t in result.get("targetInfos", []) if t.get("type") == "page"]
 
 
-def sweep_external(cdp):
-    """Forward non-Proton page tabs to the default browser and close them."""
+def sweep_external(cdp, state):
+    """Forward non-Proton page tabs to the default browser and close them.
+
+    The first page target is the app window itself. It is remembered and
+    left alone: closing it would close Proton Mail whenever a sign-in flow
+    takes it to another host for a moment.
+    """
     targets = page_targets(cdp)
     if targets is None:
         return
+    if state.get("main") is None and targets:
+        state["main"] = targets[0].get("targetId")
     for t in targets:
+        if t.get("targetId") == state.get("main"):
+            continue
         url = t.get("url") or ""
         if not url.startswith(("http://", "https://")):
             continue
         if is_proton_url(url):
             continue
-        subprocess.Popen(["xdg-open", url],
-                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        # setsid -f forks and returns at once, so the child is reaped here
+        # and the opener is not left behind as a zombie of the broker.
+        try:
+            subprocess.run(["setsid", "-f", "xdg-open", url], timeout=5,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except (OSError, subprocess.SubprocessError) as e:
+            log("could not forward a link: %r" % e)
         try:
             cdp.call("Target.closeTarget", {"targetId": t["targetId"]})
         except CdpError:
@@ -379,7 +438,7 @@ def log(msg):
 
 
 def cleanup(signum=None, frame=None):
-    log("saliendo (signum=%r)" % signum)
+    log("exiting (signum=%r)" % signum)
     if RUNTIME_FD is not None:
         try:
             os.unlink(SOCK_NAME, dir_fd=RUNTIME_FD)
@@ -403,6 +462,7 @@ def worker(cdp, jobs, stop):
     after use, so the browser emits no session events that could fill the
     pipe. Any pipe EOF sets `stop` so the main thread shuts the broker down."""
     last_sweep = 0.0
+    sweep_state = {"main": None}
     while not stop.is_set():
         try:
             job = jobs.get(timeout=0.3)
@@ -418,13 +478,13 @@ def worker(cdp, jobs, stop):
             except CdpError as e:
                 result_q.put(e)
             except Exception as e:  # never let a handler kill the worker
-                log("error interno en handler: %r" % e)
+                log("internal handler error: %r" % e)
                 result_q.put({"error": "internal error"})
             continue
         if time.time() - last_sweep >= SWEEP_INTERVAL:
             last_sweep = time.time()
             try:
-                sweep_external(cdp)
+                sweep_external(cdp, sweep_state)
             except CdpError as e:
                 log("sweep: %s" % e)
                 stop.set()
@@ -441,15 +501,15 @@ def validate_runtime_dir():
     """
     runtime = os.environ.get("XDG_RUNTIME_DIR")
     if not runtime:
-        raise SystemExit("omarchy-protonmail-broker: XDG_RUNTIME_DIR no definido; me niego a usar un fallback predecible")
+        raise SystemExit("omarchy-protonmail-broker: XDG_RUNTIME_DIR is not set; refusing to use a predictable fallback")
     try:
         root_fd = os.open(runtime, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     except OSError as e:
-        raise SystemExit("omarchy-protonmail-broker: no puedo abrir XDG_RUNTIME_DIR: %s" % e)
+        raise SystemExit("omarchy-protonmail-broker: cannot open XDG_RUNTIME_DIR: %s" % e)
     st = os.fstat(root_fd)
     if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.geteuid() or (st.st_mode & 0o777) != 0o700:
         os.close(root_fd)
-        raise SystemExit("omarchy-protonmail-broker: XDG_RUNTIME_DIR no es un directorio 0700 del usuario")
+        raise SystemExit("omarchy-protonmail-broker: XDG_RUNTIME_DIR is not a 0700 directory owned by this user")
     try:
         os.mkdir("omarchy-protonmail", 0o700, dir_fd=root_fd)
     except FileExistsError:
@@ -458,25 +518,41 @@ def validate_runtime_dir():
                      os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=root_fd)
     st = os.fstat(dir_fd)
     if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.geteuid():
-        raise SystemExit("omarchy-protonmail-broker: el subdirectorio runtime no es de confianza")
+        raise SystemExit("omarchy-protonmail-broker: the runtime subdirectory is not trusted")
     os.fchmod(dir_fd, 0o700)
     os.close(root_fd)
     return dir_fd
 
 
+def run_plain():
+    """Open the web app with no DevTools channel and become the browser."""
+    command = browser_command()
+    try:
+        os.execvp(command[0], command)
+    except OSError as e:
+        raise SystemExit("omarchy-protonmail-broker: cannot start %s: %s" % (command[0], e))
+
+
 def main():
     import fcntl
+
+    if sys.argv[1:] == ["--plain"]:
+        run_plain()
+    if sys.argv[1:]:
+        raise SystemExit("usage: omarchy-protonmail-broker [--plain]")
 
     global RUNTIME_DIR
     dir_fd = validate_runtime_dir()
     RUNTIME_DIR = "/proc/self/fd/%d" % dir_fd
     globals()["RUNTIME_FD"] = dir_fd
 
+    command = browser_command()
+
     lock_fd = os.open(LOCK_NAME, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600, dir_fd=dir_fd)
     try:
         fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError:
-        log("otro broker tiene el candado; saliendo")
+        log("another broker holds the lock; exiting")
         return 0  # another broker is already running
 
     signal.signal(signal.SIGTERM, cleanup)
@@ -494,9 +570,14 @@ def main():
     listen.listen(4)
     listen.setblocking(False)
 
-    proc, cdp = launch_browser()
+    try:
+        proc, cdp = launch_browser(command)
+    except OSError as e:
+        log("cannot start the browser: %s" % e)
+        os.unlink(SOCK_NAME, dir_fd=dir_fd)
+        return 1
     globals()["BROWSER_PROC"] = proc
-    log("navegador lanzado (pid %d), escuchando en %s" % (proc.pid, os.path.join(RUNTIME_DIR, SOCK_NAME)))
+    log("browser started (pid %d), listening on %s" % (proc.pid, os.path.join(RUNTIME_DIR, SOCK_NAME)))
 
     jobs = queue.Queue()
     stop = threading.Event()
@@ -505,10 +586,10 @@ def main():
     while True:
         # Browser gone (or the pipe died) -> our work here is done.
         if proc.poll() is not None:
-            log("el navegador salió (código %r)" % proc.returncode)
+            log("the browser exited (code %r)" % proc.returncode)
             cleanup()
         if stop.is_set():
-            log("worker detenido; saliendo")
+            log("worker stopped; exiting")
             cleanup()
         try:
             r, _, _ = select.select([listen], [], [], 1.0)
@@ -546,7 +627,7 @@ def main():
                 response = {"error": str(response)}
             conn.sendall(json.dumps(response, ensure_ascii=False).encode() + b"\n")
         except OSError as e:
-            log("error de cliente: %r" % e)
+            log("client error: %r" % e)
         finally:
             conn.close()
     return 0

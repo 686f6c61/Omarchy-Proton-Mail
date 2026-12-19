@@ -1,0 +1,19 @@
+{
+  "unread": {
+    "one": "%1 ungelesene Nachricht",
+    "other": "%1 ungelesene Nachrichten"
+  },
+  "status.closed": "Proton Mail ist nicht geöffnet",
+  "status.caughtUp": "Alles erledigt",
+  "tooltip.caughtUp": "Proton Mail: alles erledigt",
+  "message.noSubject": "(kein Betreff)",
+  "message.unknownSender": "Unbekannter Absender",
+  "messages.none": "Keine aktuellen Nachrichten",
+  "messages.signIn": "Melde dich bei Proton Mail an, um deine Nachrichten zu sehen",
+  "messages.reopen": "Schließe Proton Mail und öffne es von hier, um deine Nachrichten zu sehen",
+  "action.open": "Proton Mail öffnen",
+  "action.show": "Proton Mail anzeigen",
+  "setting.notify": "Über neue Nachrichten benachrichtigen",
+  "setting.messages": "Aktuelle Nachrichten anzeigen",
+  "setting.messages.description": "Liest Absender, Betreff und Uhrzeit aus dem von diesem Widget geöffneten Proton-Mail-Fenster"
+}

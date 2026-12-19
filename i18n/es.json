@@ -1,0 +1,19 @@
+{
+  "unread": {
+    "one": "%1 mensaje sin leer",
+    "other": "%1 mensajes sin leer"
+  },
+  "status.closed": "Proton Mail no está abierto",
+  "status.caughtUp": "Bandeja al día",
+  "tooltip.caughtUp": "Proton Mail: bandeja al día",
+  "message.noSubject": "(sin asunto)",
+  "message.unknownSender": "Remitente desconocido",
+  "messages.none": "Sin mensajes recientes",
+  "messages.signIn": "Inicia sesión en Proton Mail para ver tus mensajes",
+  "messages.reopen": "Cierra Proton Mail y ábrelo desde aquí para ver tus mensajes",
+  "action.open": "Abrir Proton Mail",
+  "action.show": "Mostrar Proton Mail",
+  "setting.notify": "Avisar del correo nuevo",
+  "setting.messages": "Mostrar mensajes recientes",
+  "setting.messages.description": "Lee remitente, asunto y hora de la ventana de Proton Mail abierta desde este widget"
+}

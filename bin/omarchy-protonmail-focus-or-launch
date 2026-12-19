@@ -1,16 +1,30 @@
 #!/bin/bash
 
 # omarchy-protonmail-focus-or-launch - focus the Proton Mail window (any
-# workspace) or launch the webapp through omarchy-protonmail-broker.
+# workspace), or open Proton Mail when there is none.
 #
-# The broker owns the browser launch so the DevTools pipe fds stay with a
-# supervisor that exposes only a narrow API - never a TCP debug port.
+# Usage:
+#   omarchy-protonmail-focus-or-launch              # plain web app window
+#   omarchy-protonmail-focus-or-launch --messages   # through the broker, so
+#                                                   # the widget can list
+#                                                   # recent messages
+#
+# Either way the browser is started by omarchy-protonmail-broker, which lives
+# beside this script: it owns the dedicated browser profile, and with
+# --messages it keeps the DevTools pipe to itself - never a TCP debug port.
 #
 # NOTE: the window pattern must not end at "me": the window class continues
-# with "_…-Default", where "_" is a word character, so word-boundary matching
-# on "me" would never hit and every call would spawn a new window.
+# with "_...-Default", where "_" is a word character, so word-boundary
+# matching on "me" would never hit and every call would open a new window.
 
 set -euo pipefail
+
+here=$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")
+
+mode=(--plain)
+if [[ ${1:-} == "--messages" ]]; then
+  mode=()
+fi
 
 # Deadline AND producer-side byte ceiling on the window list.
 address=$(timeout 5 hyprctl clients -j | head -c 262144 | jq -r '
@@ -25,5 +39,5 @@ if [[ -n $address ]]; then
   hyprctl dispatch "hl.dsp.focus({ window = \"address:$address\" })" >/dev/null 2>&1 ||
     hyprctl dispatch focuswindow "address:$address" >/dev/null
 else
-  setsid "$HOME/.local/share/omarchy-protonmail/omarchy-protonmail-broker" >/dev/null 2>&1 &
+  setsid "$here/omarchy-protonmail-broker" "${mode[@]}" >/dev/null 2>&1 &
 fi

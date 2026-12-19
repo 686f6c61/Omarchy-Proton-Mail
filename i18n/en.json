@@ -1,0 +1,19 @@
+{
+  "unread": {
+    "one": "%1 unread message",
+    "other": "%1 unread messages"
+  },
+  "status.closed": "Proton Mail is not open",
+  "status.caughtUp": "All caught up",
+  "tooltip.caughtUp": "Proton Mail: all caught up",
+  "message.noSubject": "(no subject)",
+  "message.unknownSender": "Unknown sender",
+  "messages.none": "No recent messages",
+  "messages.signIn": "Sign in to Proton Mail to list your messages",
+  "messages.reopen": "Close Proton Mail and open it from here to list your messages",
+  "action.open": "Open Proton Mail",
+  "action.show": "Show Proton Mail",
+  "setting.notify": "Notify about new mail",
+  "setting.messages": "List recent messages",
+  "setting.messages.description": "Reads sender, subject and time from the Proton Mail window opened from this widget"
+}
