@@ -146,6 +146,9 @@ omarchy bar set io.github.686f6c61.proton-mail nickname "La mia posta"
   della finestra. Controllalo con `hyprctl clients -j | jq '.[].title'`.
 - **L'elenco è vuoto anche dopo l'accesso**: Proton ha cambiato la sua pagina.
   Apri una segnalazione; i selettori sono in `bin/omarchy-protonmail-broker`.
+- **Il pannello sembra invariato dopo `omarchy plugin update`**: la shell può
+  mantenere caricata la versione precedente di un plugin. Esegui
+  `omarchy restart shell`.
 - **Non si apre nulla**: non è stato trovato alcun browser basato su Chromium.
   Installane uno con `omarchy install browser chromium`.
 

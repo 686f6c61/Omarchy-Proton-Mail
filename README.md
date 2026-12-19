@@ -140,6 +140,8 @@ omarchy bar set io.github.686f6c61.proton-mail nickname "My mail"
   the window title. Check the title with `hyprctl clients -j | jq '.[].title'`.
 - **The list is empty while signed in**: Proton changed its page. Open an
   issue; the selectors live in `bin/omarchy-protonmail-broker`.
+- **The panel looks unchanged after `omarchy plugin update`**: the shell can
+  keep the previous version of a plugin loaded. Run `omarchy restart shell`.
 - **Nothing opens**: no Chromium-based browser was found. Install one with
   `omarchy install browser chromium`.
 

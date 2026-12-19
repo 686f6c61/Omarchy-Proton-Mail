@@ -245,6 +245,53 @@ Panel {
     }
   }
 
+  // A setting: label and optional description, with a bare switch at the
+  // end. The row owns the click, as the built-in panels do.
+  component SwitchRow: PanelRow {
+    id: switchRow
+    property string label: ""
+    property string description: ""
+    property bool checked: false
+
+    height: switchColumn.implicitHeight + Style.space(12)
+
+    Column {
+      id: switchColumn
+      anchors.left: parent.left
+      anchors.right: rowSwitch.left
+      anchors.leftMargin: Style.space(12)
+      anchors.rightMargin: Style.space(12)
+      anchors.verticalCenter: parent.verticalCenter
+      spacing: Style.space(2)
+
+      PlainText {
+        width: parent.width
+        text: switchRow.label
+      }
+
+      PlainText {
+        visible: text !== ""
+        width: parent.width
+        text: switchRow.description
+        font.pixelSize: Style.font.bodySmall
+        opacity: 0.6
+        wrapMode: Text.WordWrap
+        elide: Text.ElideNone
+      }
+    }
+
+    ToggleSwitch {
+      id: rowSwitch
+      anchors.right: parent.right
+      anchors.rightMargin: Style.space(12)
+      anchors.verticalCenter: parent.verticalCenter
+      trackHeight: Math.round(Style.font.body * 1.2)
+      interactive: false
+      checked: switchRow.checked
+      foreground: root.foreground
+    }
+  }
+
   KeyboardPanel {
     id: panel
     anchorItem: button
@@ -400,30 +447,24 @@ Panel {
 
           Item {
             width: 1
-            height: Style.space(8)
+            height: Style.space(6)
           }
 
-          Toggle {
+          SwitchRow {
             width: column.width
             label: strings.t("setting.notify")
             checked: root.notifyEnabled
-            hasCursor: root.cursor === root.messageRows + 1
-            foreground: root.foreground
-            fontFamily: root.fontFamily
-            titleSize: Style.font.body
-            onClicked: root.persistSetting("notify", !root.notifyEnabled)
+            selected: root.cursor === root.messageRows + 1
+            onPicked: root.persistSetting("notify", !root.notifyEnabled)
           }
 
-          Toggle {
+          SwitchRow {
             width: column.width
             label: strings.t("setting.messages")
             description: strings.t("setting.messages.description")
             checked: root.showMessages
-            hasCursor: root.cursor === root.messageRows + 2
-            foreground: root.foreground
-            fontFamily: root.fontFamily
-            titleSize: Style.font.body
-            onClicked: root.persistSetting("showMessages", !root.showMessages)
+            selected: root.cursor === root.messageRows + 2
+            onPicked: root.persistSetting("showMessages", !root.showMessages)
           }
 
           Item {

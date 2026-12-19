@@ -150,6 +150,9 @@ omarchy bar set io.github.686f6c61.proton-mail nickname "Mon courrier"
 - **La liste est vide alors que vous êtes connecté** : Proton a modifié sa
   page. Ouvrez un ticket ; les sélecteurs sont dans
   `bin/omarchy-protonmail-broker`.
+- **Le panneau semble inchangé après `omarchy plugin update`** : le shell peut
+  garder chargée la version précédente d'un plugin. Lancez
+  `omarchy restart shell`.
 - **Rien ne s'ouvre** : aucun navigateur basé sur Chromium n'a été trouvé.
   Installez-en un avec `omarchy install browser chromium`.
 

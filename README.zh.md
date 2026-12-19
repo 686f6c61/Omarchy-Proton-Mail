@@ -127,6 +127,8 @@ omarchy bar set io.github.686f6c61.proton-mail nickname "我的邮箱"
   `hyprctl clients -j | jq '.[].title'` 检查标题。
 - **已登录但列表为空**：Proton 修改了页面。请提交 issue；选择器位于
   `bin/omarchy-protonmail-broker`。
+- **执行 `omarchy plugin update` 后面板没有变化**：shell 可能仍加载着插件的
+  旧版本。请运行 `omarchy restart shell`。
 - **什么都没有打开**：未找到基于 Chromium 的浏览器。可用
   `omarchy install browser chromium` 安装一个。
 
