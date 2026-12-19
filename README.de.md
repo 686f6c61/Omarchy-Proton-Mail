@@ -12,6 +12,8 @@ kostenlosen und bezahlten Proton-Konten. Getestet unter Omarchy 4.6.
 
 ![Panel mit den neuesten Nachrichten](preview.png)
 
+![Benachrichtigung über neue Post](docs/notification.png)
+
 ## Installation
 
 ```bash

@@ -11,6 +11,8 @@
 
 ![显示最近邮件的面板](preview.png)
 
+![新邮件通知](docs/notification.png)
+
 ## 安装
 
 ```bash

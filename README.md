@@ -11,6 +11,8 @@ accounts. Tested on Omarchy 4.6.
 
 ![Panel with recent messages](preview.png)
 
+![New-mail notification](docs/notification.png)
+
 ## Install
 
 ```bash

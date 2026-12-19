@@ -12,6 +12,8 @@ comptes Proton gratuits et payants. Testé sur Omarchy 4.6.
 
 ![Panneau avec les messages récents](preview.png)
 
+![Notification de nouveau message](docs/notification.png)
+
 ## Installation
 
 ```bash

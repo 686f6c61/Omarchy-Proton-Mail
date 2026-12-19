@@ -12,6 +12,8 @@ Proton gratuitas y de pago. Probado en Omarchy 4.6.
 
 ![Panel con los mensajes recientes](preview.png)
 
+![Notificación de correo nuevo](docs/notification.png)
+
 ## Instalación
 
 ```bash

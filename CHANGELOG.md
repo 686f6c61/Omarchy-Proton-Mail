@@ -74,7 +74,7 @@ absence of any TCP debug listener.
 ### Added
 
 - `preview.png` in the repository root for the marketplace listing, and
-  `docs/states.png` for the README.
+  `docs/states.png` and `docs/notification.png` for the README.
 - Tests for the count, the reply normalization (including markup-shaped
   input), the broker's host allowlist and tab sweep, the catalogs and the
   repository rules, run in CI.
