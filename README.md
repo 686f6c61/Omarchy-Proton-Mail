@@ -180,7 +180,7 @@ omarchy webapp remove "Proton Mail"
 ## Development
 
 ```bash
-node --test tests/
+node --test tests/*.test.mjs
 python3 -m unittest discover -s tests
 omarchy plugin validate .
 omarchy agent look plugin . --set unread=3 --set mailOpen=true

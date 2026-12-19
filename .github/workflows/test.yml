@@ -1,0 +1,20 @@
+name: Tests
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Model and repository rules
+        run: node --test tests/*.test.mjs
+      - name: Broker and client helpers
+        run: python3 -m unittest discover -s tests -v
+      - name: Shell syntax
+        run: bash -n bin/omarchy-protonmail-focus-or-launch
