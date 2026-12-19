@@ -5,6 +5,19 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.0.1] - 2026-12-19
+
+### Added
+
+- The tests run in CI on every push and pull request
+  (`.github/workflows/test.yml`).
+
+### Changed
+
+- The documented test command names the test files
+  (`node --test tests/*.test.mjs`), since not every Node version accepts a
+  directory.
+
 ## [2.0.0] - 2026-12-19
 
 Rewrite for current Omarchy (4.5/4.6, Qt 6.12) and the plugin guidelines. The
@@ -248,6 +261,7 @@ UI, or inline in `~/.config/omarchy/shell.json`:
   live in a single dictionary in `Panel.qml`, easy to extend.
 - Documentation (`README`) available in all six languages.
 
+[2.0.1]: https://github.com/686f6c61/Omarchy-Proton-Mail/releases/tag/v2.0.1
 [2.0.0]: https://github.com/686f6c61/Omarchy-Proton-Mail/releases/tag/v2.0.0
 [1.1.5]: https://github.com/686f6c61/Omarchy-Proton-Mail/releases/tag/v1.1.5
 [1.1.4]: https://github.com/686f6c61/Omarchy-Proton-Mail/releases/tag/v1.1.4
