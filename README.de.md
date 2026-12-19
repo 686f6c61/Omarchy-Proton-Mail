@@ -1,171 +1,205 @@
-# Omarchy Proton Mail Notifier
+# Omarchy Proton Mail
 
 [English](README.md) | [Español](README.es.md) | [Français](README.fr.md) | **Deutsch** | [Italiano](README.it.md) | [中文](README.zh.md)
 
-Ein [Omarchy](https://omarchy.org)-Shell-Plugin, das die **Anzahl ungelesener
-Proton-Mail-Nachrichten in der Leiste** anzeigt (oben rechts, neben dem
-System-Tray), bei Klick eine Liste der **neuesten Nachrichten** aufklappt und
-eine Desktop-Benachrichtigung auslöst, wenn neue E-Mails eintreffen.
+Ein Plugin für die [Omarchy](https://omarchy.org)-Shell, das die **Anzahl
+ungelesener Proton-Mail-Nachrichten in der Leiste** anzeigt, bei neuer Post
+eine **Desktop-Benachrichtigung** sendet und, wenn du es einschaltest, deine
+**neuesten Nachrichten** in einem Panel auflistet.
 
-Keine Browser-Erweiterung, keine Proton Mail Bridge — funktioniert mit
-**kostenlosen und kostenpflichtigen Proton-Konten** und jedem
-Chromium-basierten Browser (Brave, Chrome, Chromium, Edge).
+Keine Browser-Erweiterung, keine Proton Mail Bridge. Funktioniert mit
+kostenlosen und bezahlten Proton-Konten. Getestet unter Omarchy 4.6.
 
-Das Widget spricht **English, Español, Français, Deutsch, Italiano und
-中文** (standardmäßig English), und alles — Abfrageintervall,
-Dropdown-Größe, Kopfzeilen-Spitzname, Benachrichtigungen, Sprache — lässt
-sich live über `omarchy bar set` konfigurieren.
+![Panel mit den neuesten Nachrichten](preview.png)
 
-## Screenshots
-
-![Dropdown mit den neuesten Nachrichten](screenshots/dropdown.jpg)
-
-![Widget-Tooltip in der Leiste](screenshots/widget-tooltip.jpg)
-
-## Funktionsweise
-
-```
-Proton Mail webapp (dedicated browser profile, --app window)
-title: "(3) Inbox | … | Proton Mail"
-        │
-        ├─ hyprctl clients -j ──► omarchy-protonmail-unread ──► badge 󰇮 N + notification
-        │   (window titles)          (every intervalSec)
-        │
-        └─ --remote-debugging-pipe ──► omarchy-protonmail-broker ──► dropdown with last N
-            (CDP über geerbte fds 3/4,            (einziger CDP-Client,    messages + externe Links
-             kein TCP-Debug-Port)                  Unix-Socket-API + Sweep)  an den Standard-Browser
-```
-
-- **Anzahl ungelesener Mails**: Proton Mail schreibt sie als `(N)` in den
-  Seitentitel, und Hyprland stellt Fenstertitel über `hyprctl clients -j`
-  bereit. Funktioniert mit dem Webapp-Fenster *und* mit jedem normalen
-  Browser-Tab, in dem Proton Mail geöffnet ist.
-- **Neueste Nachrichten**: Die Webapp wird über `omarchy-protonmail-broker`
-  mit `--remote-debugging-pipe` gestartet, sodass der Browser CDP über vom
-  Broker geerbte Dateideskriptoren spricht — es gibt keinen TCP-Debug-Port,
-  weder fest noch zufällig, mit dem sich andere Prozesse verbinden könnten.
-  Der Broker liefert die (gekürzten) Posteingangszeilen über einen
-  Unix-Socket (authentifiziert per SO_PEERCRED) an
-  `omarchy-protonmail-recent` — Python nur mit Standardbibliothek, nichts
-  weiter zu installieren.
-- **Externe Links**: Der Broker durchsucht außerdem die Tab-Liste und öffnet
-  jeden Tab, dessen Host nicht in der exakten Proton-Allowlist steht, im
-  Standard-Browser (Hauptprofil mit Cookies und Anmeldungen) und schließt
-  ihn in der Webapp.
+![Benachrichtigung über neue Post](docs/notification.png)
 
 ## Installation
 
 ```bash
-git clone https://github.com/686f6c61/Omarchy-Proton-Mail.git
-cd Omarchy-Proton-Mail
-./install.sh
+omarchy plugin add https://github.com/686f6c61/Omarchy-Proton-Mail --enable
 ```
 
-Das Installationsprogramm:
+Das ist alles: Das Plugin liegt vollständig in seinem eigenen Ordner
+(`~/.config/omarchy/plugins/io.github.686f6c61.proton-mail/`), nichts wird
+anderswohin kopiert und keine andere Konfiguration wird angefasst.
+Administratorrechte sind nicht nötig.
 
-1. Lädt das Proton-Symbol herunter und erstellt einen Starter für die
-   **Webapp „Proton Mail"** (`omarchy webapp install`) mit dediziertem
-   Profil + CDP-Port.
-2. Installiert `omarchy-protonmail-unread` und `omarchy-protonmail-recent`
-   nach `~/.local/share/omarchy-protonmail/`.
-3. Installiert das Shell-Plugin nach
-   `~/.config/omarchy/plugins/686f6c61.proton-mail/`.
-4. Aktiviert das Widget im **rechten Abschnitt** der Leiste (erstellt
-   vorher ein Backup von `~/.config/omarchy/shell.json`) und startet die
-   Shell neu.
-5. Fragt nach deiner **Sprache** und einem optionalen **Spitznamen**
-   (interaktiv). Nicht-interaktive Alternative:
-   `./install.sh --language es --nickname "My mail"`
+Klicke auf das Widget und wähle **Proton Mail öffnen**. Es öffnet sich als
+Web-App-Fenster mit eigenem Browserprofil; du meldest dich einmal an, getrennt
+von deinem Hauptbrowser.
 
-Starte danach **Proton Mail** über den Anwendungsstarter (SUPER + LEERTASTE)
-und melde dich an. Das dedizierte Profil bedeutet, dass du dich einmalig
-anmeldest, unabhängig von deinem Hauptbrowser.
+### Abhängigkeiten
 
-## Verwendung
+Alles außer dem Browser bringt Omarchy mit:
 
-- **Linksklick auf das Widget**: Dropdown mit den letzten N Nachrichten
-  (Absender, Betreff, Uhrzeit; ungelesene in Fettdruck). Klick auf eine
-  Nachricht, um zum Proton-Mail-Fenster zu springen — das vorhandene Fenster
-  wird fokussiert, nie dupliziert.
-- Die Dropdown-Kopfzeile zeigt das Proton-Mail-Logo, und die untere Zeile
-  enthält einen Schalter **Benachrichtigungen pausieren**, der die
-  Einstellung `notify` live umschaltet.
-- In einer Nachricht angeklickte Links öffnen im **Standard-Browser**
-  (Hauptprofil), nicht im dedizierten Profil der Webapp.
-- Mit `recentCount: "0"` ist das Dropdown deaktiviert und ein Linksklick
-  fokussiert nur das Proton-Mail-Fenster (reiner Benachrichtigungsmodus).
-- **Rechts-/Mittelklick**: Jetzt aktualisieren.
-- Ein Klick auf die Benachrichtigung öffnet/fokussiert ebenfalls Proton Mail.
+- Ein Chromium-basierter Browser (Brave, Chrome, Chromium, Edge, Vivaldi,
+  Opera oder Helium) zum Öffnen der Web-App. Dein Standardbrowser wird
+  verwendet, wenn er dazugehört.
+- `python3` (nur Standardbibliothek), `jq` und `hyprctl`.
 
-Widget-Zustände (solange aktiviert immer sichtbar):
+### Optional: ein Eintrag im App-Starter
 
-| Zustand              | Bedeutung                           |
-|----------------------|-------------------------------------|
-| 󰇯 abgeblendet        | Proton-Mail-Fenster nicht geöffnet  |
-| 󰇯 normal             | Geöffnet, keine ungelesenen Mails   |
-| 󰇮 N (Akzentfarbe)    | N ungelesen — Benachrichtigung ausgelöst |
-| 󰇮 99+ (Akzentfarbe)  | Mehr als 99 ungelesen               |
+Das Widget reicht aus, um Proton Mail zu öffnen. Wenn du es zusätzlich im
+App-Starter (SUPER + LEERTASTE) haben möchtest, lege den Eintrag selbst an:
+
+```bash
+P=~/.config/omarchy/plugins/io.github.686f6c61.proton-mail
+omarchy webapp install "Proton Mail" https://mail.proton.me \
+  "$P/assets/proton-mail.png" "$P/bin/omarchy-protonmail-focus-or-launch"
+```
+
+Hänge ` --messages` innerhalb des letzten Arguments in Anführungszeichen an,
+wenn du die Nachrichtenliste nutzt (siehe unten).
+
+## Bedienung
+
+- **Links- oder Rechtsklick**: öffnet das Panel. Es zeigt den Zustand, eine
+  Zeile, die Proton Mail öffnet oder in den Vordergrund holt, und die beiden
+  Schalter.
+- **Mittelklick**: öffnet oder fokussiert Proton Mail direkt. Ein vorhandenes
+  Fenster wird fokussiert, nie dupliziert.
+- **Tastatur**, bei geöffnetem Panel: Hoch/Runter zum Bewegen, Eingabe zum
+  Auslösen, Escape zum Schließen.
+- Ein Klick auf eine Benachrichtigung fokussiert Proton Mail ebenfalls.
+
+![Zustände des Widgets: geschlossen, geöffnet, ungelesen, mehr als 99](docs/states.png)
+
+| Widget                  | Bedeutung                        |
+|-------------------------|----------------------------------|
+| 󰇯 abgeblendet           | Proton Mail ist nicht geöffnet   |
+| 󰇯 normal                | Geöffnet, nichts ungelesen       |
+| 󰇮 N (hervorgehoben)     | N ungelesene Nachrichten         |
+| 󰇮 99+ (hervorgehoben)   | Mehr als 99 ungelesen            |
+
+In einer vertikalen Leiste zeigt das Widget nur das Symbol; Hervorhebung und
+Tooltip tragen die Anzahl.
+
+Das Widget folgt live der Sprache von Omarchy (Setup > Region > Language). Es
+enthält English, Español, Français, Deutsch, Italiano und 简体中文; alle
+anderen Sprachen fallen auf Englisch zurück. Übersetzungen sind einfache
+JSON-Dateien in `i18n/`, neue sind willkommen.
+
+## Funktionsweise
+
+**Ungelesen-Zähler.** Proton Mail schreibt ihn in den Seitentitel —
+`(3) Inbox | du@example.org | Proton Mail` —, und der Compositor meldet
+Fenstertitel ohnehin an die Shell. Das Widget liest sie von dort: kein
+Polling, kein Timer und kein Hilfsprozess, solange es in der Leiste sitzt.
+Jedes Fenster zählt: die Web-App, ein normaler Browser-Tab mit Proton Mail
+oder Protons Desktop-App, sofern ihr Titel den Zähler enthält.
+
+**Benachrichtigungen.** Steigt der Zähler, wird eine Benachrichtigung
+gesendet. Das Öffnen von Proton Mail mit bereits wartender Post wird nicht
+gemeldet.
+
+**Neueste Nachrichten (optional, standardmäßig aus).** Schalte im Panel
+*Aktuelle Nachrichten anzeigen* ein, schließe Proton Mail und öffne es erneut
+über das Widget. In diesem Modus startet `bin/omarchy-protonmail-broker` die
+Web-App mit `--remote-debugging-pipe`: Der Browser spricht das
+DevTools-Protokoll über zwei vom Broker geerbte Pipes, es gibt also **keinen
+Debug-Port**, weder fest noch zufällig, mit dem sich etwas anderes verbinden
+könnte. Der Broker:
+
+- beantwortet genau eine Nur-Lese-Anfrage auf einem Unix-Socket in deinem
+  Laufzeitverzeichnis (`$XDG_RUNTIME_DIR/omarchy-protonmail/broker.sock`,
+  Modus 0600 in einem 0700-Verzeichnis, Gegenstelle per `SO_PEERCRED`
+  geprüft): Absender, Betreff, Zeit und Ungelesen-Markierung der neuesten
+  Zeilen, gekürzt. Keine Nachrichtentexte, keine Cookies, keine Möglichkeit,
+  etwas in der Seite auszuführen;
+- erhält diese Anfrage von `bin/omarchy-protonmail-recent`, das das Widget nur
+  ausführt, wenn das Panel geöffnet wird oder sich der Zähler ändert;
+- leitet Links, die du in einer Nachricht anklickst, an deinen Standardbrowser
+  weiter, damit sie in deinem Hauptprofil aufgehen. Das eigene Fenster der App
+  wird nie geschlossen, die Anmeldung über einen Identitätsanbieter
+  funktioniert also.
+
+Jeder Prozess, der unter deinem Benutzer läuft, befindet sich innerhalb dieser
+Grenze — so funktioniert ein Linux-Desktop —, und deshalb ist die Funktion
+etwas, das du bewusst einschaltest, und nicht der Standard. Ist der Schalter
+aus, läuft nichts davon: Proton Mail ist ein gewöhnliches Web-App-Fenster, und
+das Plugin liest nur dessen Titel.
+
+Der Inhalt einer Mail stammt vom Absender. Er wird auf drei Ebenen (Broker,
+Client, Widget) in der Länge begrenzt und ausschließlich als reiner Text
+dargestellt.
 
 ## Einstellungen
 
-Am schnellsten geht es mit dem Befehl `omarchy bar set` (wird sofort
-angewendet, kein Neustart nötig):
+Die beiden Schalter im Panel werden beim Klick gespeichert. Alles lässt sich
+auch im Terminal setzen, live:
 
 ```bash
-omarchy bar set 686f6c61.proton-mail recentCount 7
-omarchy bar set 686f6c61.proton-mail nickname "Meine Mails"
-omarchy bar set 686f6c61.proton-mail language es
-omarchy bar set 686f6c61.proton-mail intervalSec 10
-omarchy bar set 686f6c61.proton-mail notify false
+omarchy bar set io.github.686f6c61.proton-mail notify false
+omarchy bar set io.github.686f6c61.proton-mail showMessages true
+omarchy bar set io.github.686f6c61.proton-mail recentCount 7
+omarchy bar set io.github.686f6c61.proton-mail nickname "Meine Post"
 ```
 
-Du kannst den Widget-Eintrag auch direkt in `~/.config/omarchy/shell.json`
-bearbeiten:
-
-```json
-{ "id": "686f6c61.proton-mail", "intervalSec": 5, "recentCount": "5", "notify": true, "nickname": "", "language": "en" }
-```
-
-- `intervalSec` (2–60, Standard 5): Abfrageintervall für die Anzahl
-  ungelesener Mails.
-- `recentCount` (0–20, Standard 5): Anzahl der im Dropdown aufgelisteten
-  Nachrichten. `0` deaktiviert das Dropdown (nur Benachrichtigung).
-- `notify` (Standard true): Desktop-Benachrichtigung, wenn die Zahl steigt.
-- `nickname` (Standard leer): Benutzerdefinierter Text für die
-  Dropdown-Kopfzeile, wenn keine ungelesenen Mails vorliegen. Leer zeigt den
-  Standardtext an („All caught up" auf Englisch).
-- `language` (`en`/`es`/`fr`/`de`/`it`/`zh`, Standard `en`): Sprache von
-  Widget, Dropdown und Benachrichtigungen (English, Español, Français,
-  Deutsch, Italiano, 中文).
+- `notify` (Standard `true`): Benachrichtigung, wenn der Zähler steigt.
+- `showMessages` (Standard `false`): neueste Nachrichten auflisten, wie oben
+  beschrieben.
+- `recentCount` (1–20, Standard 5): wie viele Nachrichten aufgelistet werden.
+- `nickname` (Standard leer): Text der Panel-Kopfzeile, wenn nichts ungelesen
+  ist, anstelle von „Alles erledigt“.
 
 ## Fehlerbehebung
 
-- **Widget fehlt nach der Installation**: Führe `omarchy restart shell` aus
-  (der QML-Loader zwischenspeichert Fehler zu Plugin-URLs; eine frische
-  Shell löscht sie).
-- **Widget übernimmt QML-Änderungen während der Entwicklung nicht**: gleiche
-  Ursache — das Hot-Reload per inotify kann weiterhin zwischengespeicherten
-  Bytecode für die Plugin-URL ausliefern. Führe `omarchy restart shell` aus,
-  nachdem du Plugin-Dateien bearbeitet hast.
-- **Dropdown zeigt die Anmeldezeile**: Melde dich im Fenster der Webapp
-  „Proton Mail" an (das dedizierte Profil hat eine eigene Sitzung).
-- **Dropdown leer trotz Anmeldung**: Möglicherweise muss die Extraktion an
-  deine Proton-Version angepasst werden — führe
-  `~/.local/share/omarchy-protonmail/omarchy-protonmail-recent --dump` aus
-  und öffne ein Issue mit der Ausgabe.
-- Das Ungelesen-Badge hängt vom `(N)`-Format des Seitentitels von Proton
-  Mail ab; die Abgleichlogik liegt in `bin/omarchy-protonmail-unread`.
+- **Das Panel bittet, Proton Mail zu schließen und von hier zu öffnen**: Das
+  offene Fenster wurde nicht im Listenmodus gestartet. Schließe es und nutze
+  das Widget.
+- **Das Panel bittet um Anmeldung**: Melde dich im Proton-Mail-Fenster an;
+  sein Profil hat eine eigene Sitzung.
+- **Der Zähler bleibt bei null**: Er wird aus dem `(N)` am Anfang des
+  Fenstertitels gelesen. Prüfe ihn mit `hyprctl clients -j | jq '.[].title'`.
+- **Die Liste ist trotz Anmeldung leer**: Proton hat seine Seite geändert.
+  Eröffne ein Issue; die Selektoren stehen in `bin/omarchy-protonmail-broker`.
+- **Das Panel sieht nach `omarchy plugin update` unverändert aus**: Die Shell
+  kann die vorherige Version eines Plugins geladen halten. Führe
+  `omarchy restart shell` aus.
+- **Es öffnet sich nichts**: Es wurde kein Chromium-basierter Browser
+  gefunden. Installiere einen mit `omarchy install browser chromium`.
 
-## Deinstallation
+## Aktualisierung von 1.x
+
+Version 2 hat eine neue Plugin-ID und verwendet `install.sh` nicht mehr.
+Entferne zuerst die alte Kopie; deine Proton-Mail-Sitzung bleibt erhalten.
 
 ```bash
+omarchy plugin remove 686f6c61.proton-mail --yes
+rm -f ~/.local/share/omarchy-protonmail/omarchy-protonmail-* ~/.local/share/omarchy-protonmail/proton-mail.*
 omarchy webapp remove "Proton Mail"
-rm -rf ~/.config/omarchy/plugins/686f6c61.proton-mail ~/.local/share/omarchy-protonmail
-# dann den Eintrag { "id": "686f6c61.proton-mail" } aus ~/.config/omarchy/shell.json entfernen
-# (oder das von install.sh erstellte Backup shell.json.bak.<timestamp> wiederherstellen)
-omarchy restart shell
+```
+
+Installiere danach wie oben beschrieben. Die Einstellungen `language` und
+`intervalSec` entfallen: Das Widget folgt der Sprache von Omarchy und pollt
+nicht mehr.
+
+## Entfernen
+
+```bash
+omarchy plugin remove io.github.686f6c61.proton-mail --yes
+```
+
+Um auch das Browserprofil von Proton Mail (deine Sitzung) und den optionalen
+Starter-Eintrag zu löschen:
+
+```bash
+rm -rf ~/.local/share/omarchy-protonmail
+omarchy webapp remove "Proton Mail"
+```
+
+## Entwicklung
+
+```bash
+node --test tests/
+python3 -m unittest discover -s tests
+omarchy plugin validate .
+omarchy agent look plugin . --set unread=3 --set mailOpen=true
 ```
 
 ## Lizenz
 
-[MIT](LICENSE) © 686f6c61 <github@00b.tech>
+[MIT](LICENSE) © 686f6c61 <github@00b.tech>. Proton Mail ist eine Marke der
+Proton AG; dieses Projekt steht in keiner Verbindung zu Proton und wird nicht
+von Proton unterstützt.
