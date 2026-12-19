@@ -30,9 +30,10 @@ README.
 - **Translations follow Omarchy's language live**, from `i18n/*.json` through
   `Commons.Translations`, with real plural forms and localized digits. The
   `language` setting is removed.
-- The panel is built lazily, has keyboard navigation, shows sender and subject
-  on separate lines, and replaces "Pause notifications" with a positive
-  "Notify about new mail" switch.
+- The panel is built lazily, has keyboard navigation and shows sender and
+  subject on separate lines. Its two settings are slim rows with a bare
+  switch, as in the built-in panels, and "Pause notifications" becomes a
+  positive "Notify about new mail".
 - Opening Proton Mail with mail already waiting no longer raises a
   notification; only an increase while it is open does.
 - Diagnostics from the helpers are in English.
@@ -58,9 +59,22 @@ README.
   the `nickname` setting.
 - The widget handles a vertical bar (glyph only; the count is in the tooltip).
 
+### Removed
+
+- `install.sh`, `bin/omarchy-protonmail-unread`, the `language` and
+  `intervalSec` settings, and the old `screenshots/` folder.
+
+### Verified
+
+On Omarchy 4.6.1 with Brave: the count against a signed-in mailbox, one
+notification per increase, the message list against a signed-in mailbox (all
+fields filled with the current Proton page), both launch modes, and the
+absence of any TCP debug listener.
+
 ### Added
 
-- `preview.png` in the repository root for the marketplace listing.
+- `preview.png` in the repository root for the marketplace listing, and
+  `docs/states.png` for the README.
 - Tests for the count, the reply normalization (including markup-shaped
   input), the broker's host allowlist and tab sweep, the catalogs and the
   repository rules, run in CI.
@@ -234,6 +248,8 @@ UI, or inline in `~/.config/omarchy/shell.json`:
   live in a single dictionary in `Panel.qml`, easy to extend.
 - Documentation (`README`) available in all six languages.
 
+[2.0.0]: https://github.com/686f6c61/Omarchy-Proton-Mail/releases/tag/v2.0.0
+[1.1.5]: https://github.com/686f6c61/Omarchy-Proton-Mail/releases/tag/v1.1.5
 [1.1.4]: https://github.com/686f6c61/Omarchy-Proton-Mail/releases/tag/v1.1.4
 [1.1.2]: https://github.com/686f6c61/Omarchy-Proton-Mail/releases/tag/v1.1.2
 [1.1.1]: https://github.com/686f6c61/Omarchy-Proton-Mail/releases/tag/v1.1.1

@@ -60,6 +60,8 @@ lista de mensajes (ver más abajo).
   activar, Escape para cerrar.
 - Pulsar una notificación también enfoca Proton Mail.
 
+![Estados del widget: cerrado, abierto, sin leer, más de 99](docs/states.png)
+
 | Widget               | Significado                      |
 |----------------------|----------------------------------|
 | 󰇯 atenuado           | Proton Mail no está abierto      |

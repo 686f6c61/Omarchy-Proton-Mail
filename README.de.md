@@ -61,6 +61,8 @@ wenn du die Nachrichtenliste nutzt (siehe unten).
   Auslösen, Escape zum Schließen.
 - Ein Klick auf eine Benachrichtigung fokussiert Proton Mail ebenfalls.
 
+![Zustände des Widgets: geschlossen, geöffnet, ungelesen, mehr als 99](docs/states.png)
+
 | Widget                  | Bedeutung                        |
 |-------------------------|----------------------------------|
 | 󰇯 abgeblendet           | Proton Mail ist nicht geöffnet   |

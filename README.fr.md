@@ -60,6 +60,8 @@ vous utilisez la liste des messages (voir plus bas).
   activer, Échap pour fermer.
 - Cliquer sur une notification met aussi Proton Mail au premier plan.
 
+![États du widget : fermé, ouvert, non lus, plus de 99](docs/states.png)
+
 | Widget               | Signification                    |
 |----------------------|----------------------------------|
 | 󰇯 atténué            | Proton Mail n'est pas ouvert     |

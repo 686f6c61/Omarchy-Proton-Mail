@@ -60,6 +60,8 @@ l'elenco dei messaggi (vedi sotto).
   Esc per chiudere.
 - Anche il clic su una notifica porta Proton Mail in primo piano.
 
+![Stati del widget: chiuso, aperto, non letti, più di 99](docs/states.png)
+
 | Widget               | Significato                      |
 |----------------------|----------------------------------|
 | 󰇯 attenuato          | Proton Mail non è aperto         |

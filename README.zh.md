@@ -54,6 +54,8 @@ omarchy webapp install "Proton Mail" https://mail.proton.me \
 - **键盘**（面板打开时）：上/下移动，回车激活，Esc 关闭。
 - 点击通知同样会聚焦 Proton Mail。
 
+![小组件状态：未打开、已打开、有未读、超过 99](docs/states.png)
+
 | 小组件               | 含义                             |
 |----------------------|----------------------------------|
 | 󰇯 变暗               | Proton Mail 未打开               |

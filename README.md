@@ -59,6 +59,8 @@ list (see below).
   Escape to close.
 - Clicking a notification focuses Proton Mail too.
 
+![Widget states: not open, open, unread, more than 99](docs/states.png)
+
 | Widget               | Meaning                          |
 |----------------------|----------------------------------|
 | 󰇯 dimmed             | Proton Mail is not open          |
