@@ -105,7 +105,10 @@ random, for anything else to connect to. The broker:
 - is asked for those rows by `bin/omarchy-protonmail-recent`, which the
   widget runs only when the panel opens or the count changes;
 - forwards links you click in a message to your default browser, so they open
-  in your main profile. The app's own window is never closed, so signing in
+  in your main profile. It does this only when the browser itself reports
+  that a click opened the link, once per tab and at most five times in ten
+  seconds. Tabs opened by anything else - a script, an extension - are left
+  where they are, and windows that navigate are never touched, so signing in
   through an identity provider works.
 
 Every process running as your user is inside this boundary — that is how a

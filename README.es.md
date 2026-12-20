@@ -109,9 +109,12 @@ nadie más. El broker:
 - recibe esa petición de `bin/omarchy-protonmail-recent`, que el widget
   ejecuta solo al abrir el panel o cuando cambia el contador;
 - reenvía a tu navegador predeterminado los enlaces que pulses en un mensaje,
-  para que se abran en tu perfil principal. La ventana propia de la aplicación
-  nunca se cierra, así que el inicio de sesión a través de un proveedor de
-  identidad funciona.
+  para que se abran en tu perfil principal. Solo lo hace cuando el propio
+  navegador informa de que el enlace lo abrió un clic, una vez por pestaña y
+  como máximo cinco veces en diez segundos. Las pestañas que abra cualquier
+  otra cosa (un script, una extensión) se quedan donde están, y las ventanas
+  que navegan no se tocan nunca, así que el inicio de sesión a través de un
+  proveedor de identidad funciona.
 
 Todo proceso que se ejecute con tu usuario está dentro de esta frontera —así
 funciona un escritorio Linux—, y por eso la función es algo que activas tú y

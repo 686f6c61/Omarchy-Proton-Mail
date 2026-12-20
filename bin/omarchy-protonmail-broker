@@ -30,11 +30,23 @@ The broker refuses to start without a trusted per-user XDG_RUNTIME_DIR, and
 creates/opens its subdirectory, lock and socket relative to a validated
 directory descriptor without following symlinks.
 
-The broker sweeps the target list every 0.7 s and forwards any page tab
-other than the app's own window whose host is outside the exact Proton
-allowlist to the default browser (xdg-open), closing it in the webapp. The
-app window itself is never closed, so a sign-in that leaves Proton for an
-identity provider and comes back keeps working.
+The broker hands a link to the default browser (xdg-open) only when the
+browser itself reports that a click opened it: it watches the Proton pages
+for Page.windowOpen and acts on events flagged userGesture, for http(s)
+URLs outside the exact Proton allowlist, from an opener that is on a Proton
+host at that moment. The clicked URL is opened once and the tab it created
+in the web app is closed. A tab is opened at most once however often
+closing it fails, and launches are rate limited. Every other tab - opened by
+a script, an extension or a restored session - is left exactly where it is:
+the broker neither opens nor closes it. Windows that navigate (a sign-in
+that leaves Proton for an identity provider and comes back) are never
+touched.
+
+Nothing in the broker waits on the browser without a deadline: writes to the
+DevTools pipe are non-blocking and share the deadline of the call, every
+client request carries one deadline for all of its DevTools calls, the
+request queue is bounded, and requests whose client has stopped waiting are
+dropped instead of run.
 
 With --plain the broker does none of this: it starts the same web app on the
 same dedicated profile without any DevTools channel and replaces itself with
@@ -45,6 +57,7 @@ Stdlib only. Exits when the browser dies or on SIGTERM, removing the socket
 and terminating the browser.
 """
 
+import collections
 import json
 import os
 import queue
@@ -72,12 +85,28 @@ PROTON_DOMAINS = ("proton.me", "protonmail.com", "protonvpn.com")
 MAX_PIPE_MSG = 4 << 20      # 4 MiB cap per CDP pipe message, before allocation
 MAX_CLIENT_MSG = 16 << 10   # 16 KiB cap per API request
 SWEEP_INTERVAL = 0.7
+SWEEP_BUDGET = 4            # seconds one sweep may spend on DevTools calls
 CDP_TIMEOUT = 8
+DETACH_TIMEOUT = 2
 # How long a client may wait for an answer. The browser occasionally stalls
 # CDP replies for seconds under load (heavy SPA main thread), so the API
 # budget is generous; a stalled call still fails at CDP_TIMEOUT and the
 # client gets a graceful empty answer.
 REQUEST_TIMEOUT = 15
+CLIENT_READ_TIMEOUT = 2     # a client sends one short line, at once
+# Requests wait here for the worker. The accept loop serves one client at a
+# time, so more than one entry means earlier clients gave up; those entries
+# are cancelled and skipped, and the bound keeps the queue finite regardless.
+MAX_PENDING_JOBS = 4
+
+# Link forwarding (see Forwarder).
+GESTURE_TTL = 10            # seconds a reported click stays usable
+GRANT_WAIT = 3              # seconds a new tab may wait for its click event
+MAX_GRANTS = 16
+LAUNCH_LIMIT = 5            # default-browser launches allowed ...
+LAUNCH_WINDOW = 10          # ... per this many seconds
+CLOSE_ATTEMPTS = 5          # tries at closing a forwarded tab
+MAX_FORWARD_URL = 4096
 
 # Same DOM extraction the old recent script used, verified against the live
 # Proton DOM; fields are truncated again on this side before leaving.
@@ -121,14 +150,56 @@ class CdpError(Exception):
     pass
 
 
+class CdpClosed(CdpError):
+    """The pipe to the browser is gone; nothing more can be done with it."""
+
+
 class CdpPipe:
-    """DevTools protocol over the inherited pipe fds: NUL-terminated JSON."""
+    """DevTools protocol over the inherited pipe fds: NUL-terminated JSON.
+
+    Every wait in here, writing as well as reading, ends at a deadline.
+    """
 
     def __init__(self, cmd_w, rsp_r):
         self.cmd_w = cmd_w
         self.rsp_r = rsp_r
         self.buf = b""
+        self.tail = b""       # unsent rest of a message cut off by a deadline
         self.next_id = 0
+        self.on_event = None  # called with each event (a message with no id)
+        # A browser that stops reading must not be able to block the broker:
+        # a blocking write would sit in the kernel with no deadline at all.
+        os.set_blocking(cmd_w, False)
+
+    def _send(self, data, deadline):
+        """Write one message before the deadline, or raise.
+
+        A message the deadline cuts in half keeps its unsent rest in
+        self.tail, which goes out ahead of the next message: the stream
+        stays framed. A message none of which was sent is dropped whole.
+        """
+        payload = self.tail + data
+        owed = len(self.tail)
+        sent = 0
+        try:
+            while sent < len(payload):
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                _, writable, _ = select.select([], [self.cmd_w], [], remaining)
+                if not writable:
+                    break
+                try:
+                    sent += os.write(self.cmd_w, payload[sent:])
+                except BlockingIOError:
+                    continue
+        except (OSError, ValueError) as e:
+            raise CdpClosed("browser pipe write failed: %s" % e)
+        if sent == len(payload):
+            self.tail = b""
+            return
+        self.tail = payload[sent:owed] if sent <= owed else payload[sent:]
+        raise CdpError("CDP write timed out")
 
     def _pump(self, deadline):
         """Return the next complete pipe message(s) as raw JSON blobs.
@@ -138,52 +209,65 @@ class CdpPipe:
         deadline whenever the response is the last thing the browser sends.
         """
         out = []
-        while time.time() < deadline:
+        while True:
             nul = self.buf.find(b"\0")
             if nul >= 0:
                 out.append(self.buf[:nul])
                 self.buf = self.buf[nul + 1:]
                 return out
-            timeout = max(0.0, deadline - time.time())
+            timeout = deadline - time.monotonic()
+            if timeout <= 0:
+                break
             r, _, _ = select.select([self.rsp_r], [], [], timeout)
             if not r:
                 break
             chunk = os.read(self.rsp_r, 65536)
             if not chunk:
-                raise CdpError("browser closed the pipe")
+                raise CdpClosed("browser closed the pipe")
             # Cap before accumulating: the peer controls the byte stream.
             if len(self.buf) + len(chunk) > MAX_PIPE_MSG:
-                raise CdpError("CDP message too large")
+                raise CdpClosed("CDP message too large")
             self.buf += chunk
         return out
 
-    def call(self, method, params=None, session_id=None, timeout=CDP_TIMEOUT):
+    def call(self, method, params=None, session_id=None, timeout=CDP_TIMEOUT,
+             deadline=None):
+        """One request and its response. The deadline starts before the
+        write, and an outer `deadline` (monotonic) can only shorten it."""
+        limit = time.monotonic() + timeout
+        if deadline is not None:
+            limit = min(limit, deadline)
+        if time.monotonic() >= limit:
+            raise CdpError("CDP call out of time: " + method)
         self.next_id += 1
         msg_id = self.next_id
         msg = {"id": msg_id, "method": method, "params": params or {}}
         if session_id:
             msg["sessionId"] = session_id
-        try:
-            os.write(self.cmd_w, json.dumps(msg).encode() + b"\0")
-        except OSError as e:
-            raise CdpError("browser pipe write failed: %s" % e)
-        deadline = time.time() + timeout
-        while time.time() < deadline:
-            for raw in self._pump(deadline):
+        self._send(json.dumps(msg).encode() + b"\0", limit)
+        while time.monotonic() < limit:
+            for raw in self._pump(limit):
                 try:
                     msg = json.loads(raw)
                 except json.JSONDecodeError:
                     continue
-                if msg.get("id") != msg_id:
-                    continue  # events and other responses: ignore
+                if not isinstance(msg, dict):
+                    continue
+                if "id" not in msg:
+                    if self.on_event is not None and "method" in msg:
+                        self.on_event(msg)
+                    continue
+                if msg["id"] != msg_id:
+                    continue  # the late answer to a call that timed out
                 if "error" in msg:
                     raise CdpError(str(msg["error"]))
-                return msg.get("result", {})
+                return msg.get("result") or {}
         raise CdpError("CDP call timed out: " + method)
 
-    def attach(self, target_id):
+    def attach(self, target_id, deadline=None):
         result = self.call("Target.attachToTarget",
-                           {"targetId": target_id, "flatten": True})
+                           {"targetId": target_id, "flatten": True},
+                           deadline=deadline)
         session = result.get("sessionId")
         if not session:
             raise CdpError("attach returned no sessionId")
@@ -191,7 +275,10 @@ class CdpPipe:
 
     def detach(self, session_id):
         try:
-            self.call("Target.detachFromTarget", {"sessionId": session_id})
+            self.call("Target.detachFromTarget", {"sessionId": session_id},
+                      timeout=DETACH_TIMEOUT)
+        except CdpClosed:
+            raise
         except CdpError:
             pass
 
@@ -297,45 +384,186 @@ def is_proton_url(url):
     return any(host == d or host.endswith("." + d) for d in PROTON_DOMAINS)
 
 
-def page_targets(cdp):
+def page_targets(cdp, deadline=None):
     try:
-        result = cdp.call("Target.getTargets")
+        result = cdp.call("Target.getTargets", deadline=deadline)
+    except CdpClosed:
+        raise
     except CdpError:
         return None
-    return [t for t in result.get("targetInfos", []) if t.get("type") == "page"]
+    return [t for t in result.get("targetInfos", [])
+            if isinstance(t, dict) and t.get("type") == "page"]
 
 
-def sweep_external(cdp, state):
-    """Forward non-Proton page tabs to the default browser and close them.
+def forwardable_url(url):
+    """An http(s) URL with a host, outside Proton, of a sane length."""
+    if not isinstance(url, str) or len(url) > MAX_FORWARD_URL:
+        return False
+    if not url.startswith(("http://", "https://")):
+        return False
+    try:
+        host = urllib.parse.urlsplit(url).hostname
+    except ValueError:
+        return False
+    return bool(host) and not is_proton_url(url)
 
-    The first page target is the app window itself. It is remembered and
-    left alone: closing it would close Proton Mail whenever a sign-in flow
-    takes it to another host for a moment.
+
+def open_in_default_browser(url):
+    # setsid -f forks and returns at once, so the child is reaped here and
+    # the opener is not left behind as a zombie of the broker.
+    try:
+        subprocess.run(["setsid", "-f", "xdg-open", url], timeout=5,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except (OSError, subprocess.SubprocessError) as e:
+        log("could not forward a link: %r" % e)
+
+
+class Forwarder:
+    """Hands links the user clicked in Proton Mail to the default browser.
+
+    Starting a program outside the web app's profile is the one thing the
+    broker does on a page's behalf, so it is tied to evidence of a click and
+    not to the mere existence of a tab:
+
+    - The broker keeps a DevTools session with Page events on every page
+      that is on a Proton host. When such a page opens a window the browser
+      emits Page.windowOpen with `userGesture`, its own record of whether a
+      user activation was behind it. Only events with userGesture true, for
+      a forwardable URL, become a grant; a grant lasts GESTURE_TTL seconds.
+    - A new tab is forwarded only when its opener holds a grant and is on a
+      Proton host right now. What is opened is the URL of the grant - the
+      link that was clicked - and each grant is used once.
+    - A tab is judged once. After a forward only closing is retried, at most
+      CLOSE_ATTEMPTS times, so a tab that will not close cannot make the
+      same URL open again.
+    - At most LAUNCH_LIMIT launches per LAUNCH_WINDOW seconds.
+
+    Every other tab is left alone - neither opened elsewhere nor closed.
     """
-    targets = page_targets(cdp)
-    if targets is None:
-        return
-    if state.get("main") is None and targets:
-        state["main"] = targets[0].get("targetId")
-    for t in targets:
-        if t.get("targetId") == state.get("main"):
-            continue
-        url = t.get("url") or ""
-        if not url.startswith(("http://", "https://")):
-            continue
-        if is_proton_url(url):
-            continue
-        # setsid -f forks and returns at once, so the child is reaped here
-        # and the opener is not left behind as a zombie of the broker.
+
+    def __init__(self, cdp, opener=open_in_default_browser, clock=time.monotonic):
+        self.cdp = cdp
+        self.opener = opener
+        self.clock = clock
+        self.sessions = {}     # watched page targetId -> sessionId
+        self.by_session = {}   # sessionId -> targetId
+        self.grants = collections.deque(maxlen=MAX_GRANTS)  # (opener, url, time)
+        self.seen = {}         # targetId -> first seen, None once judged
+        self.closing = {}      # forwarded targetId -> close attempts left
+        self.launches = collections.deque()
+        cdp.on_event = self.on_event
+
+    def on_event(self, msg):
+        method = msg.get("method")
+        params = msg.get("params")
+        if not isinstance(params, dict):
+            return
+        if method == "Target.detachedFromTarget":
+            self.forget(self.by_session.get(params.get("sessionId")))
+        elif method == "Page.windowOpen":
+            opener = self.by_session.get(msg.get("sessionId"))
+            url = params.get("url")
+            if (opener and params.get("userGesture") is True
+                    and forwardable_url(url)):
+                self.grants.append((opener, url, self.clock()))
+
+    def forget(self, target_id):
+        session = self.sessions.pop(target_id, None)
+        self.by_session.pop(session, None)
+
+    def watch(self, target_id, deadline):
         try:
-            subprocess.run(["setsid", "-f", "xdg-open", url], timeout=5,
-                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        except (OSError, subprocess.SubprocessError) as e:
-            log("could not forward a link: %r" % e)
-        try:
-            cdp.call("Target.closeTarget", {"targetId": t["targetId"]})
+            session = self.cdp.attach(target_id, deadline)
+        except CdpClosed:
+            raise
         except CdpError:
-            pass
+            return
+        self.sessions[target_id] = session
+        self.by_session[session] = target_id
+        try:
+            self.cdp.call("Page.enable", session_id=session, deadline=deadline)
+        except CdpClosed:
+            raise
+        except CdpError:
+            self.forget(target_id)
+            self.cdp.detach(session)
+
+    def take_grant(self, opener, pages, now):
+        """Use up the oldest live grant of this opener, if it has one."""
+        while self.grants and now - self.grants[0][2] > GESTURE_TTL:
+            self.grants.popleft()
+        if not opener or opener not in self.sessions:
+            return None
+        if not is_proton_url((pages.get(opener) or {}).get("url") or ""):
+            return None
+        for grant in self.grants:
+            if grant[0] == opener:
+                self.grants.remove(grant)
+                return grant[1]
+        return None
+
+    def allow_launch(self, now):
+        while self.launches and now - self.launches[0] > LAUNCH_WINDOW:
+            self.launches.popleft()
+        if len(self.launches) >= LAUNCH_LIMIT:
+            return False
+        self.launches.append(now)
+        return True
+
+    def close(self, target_id, deadline):
+        self.closing[target_id] -= 1
+        try:
+            self.cdp.call("Target.closeTarget", {"targetId": target_id},
+                          deadline=deadline)
+        except CdpClosed:
+            raise
+        except CdpError:
+            if self.closing[target_id] > 0:
+                return
+            log("a forwarded tab would not close; leaving it open")
+        del self.closing[target_id]
+
+    def sweep(self):
+        now = self.clock()
+        deadline = time.monotonic() + SWEEP_BUDGET
+        targets = page_targets(self.cdp, deadline)
+        if targets is None:
+            return
+        pages = {t["targetId"]: t for t in targets
+                 if isinstance(t.get("targetId"), str)}
+        for target_id in list(self.sessions):
+            if target_id not in pages:
+                self.forget(target_id)
+        for known in (self.seen, self.closing):
+            for target_id in list(known):
+                if target_id not in pages:
+                    del known[target_id]
+        for target_id, target in pages.items():
+            if target_id not in self.sessions and is_proton_url(target.get("url") or ""):
+                self.watch(target_id, deadline)
+        for target_id, target in pages.items():
+            if target_id in self.closing:
+                self.close(target_id, deadline)
+                continue
+            if target_id in self.sessions:
+                continue
+            first = self.seen.setdefault(target_id, now)
+            if first is None:
+                continue
+            url = self.take_grant(target.get("openerId"), pages, now)
+            if url is None:
+                # The click event and the new tab travel separately, so a
+                # tab gets a short while for its event to arrive.
+                if now - first >= GRANT_WAIT:
+                    self.seen[target_id] = None
+                continue
+            self.seen[target_id] = None
+            if not self.allow_launch(now):
+                log("too many links at once; leaving a tab in the web app")
+                continue
+            self.opener(url)
+            self.closing[target_id] = CLOSE_ATTEMPTS
+            self.close(target_id, deadline)
 
 
 def parse_row(row):
@@ -354,9 +582,11 @@ def parse_row(row):
     }
 
 
-def recent_messages(cdp, limit):
+def recent_messages(cdp, limit, deadline=None):
+    """`deadline` (monotonic) bounds all the DevTools calls together, so a
+    request is over by the time its client stops waiting."""
     empty = {"open": False, "loggedIn": False, "messages": []}
-    targets = page_targets(cdp)
+    targets = page_targets(cdp, deadline)
     if targets is None:
         return empty
     target = next((t for t in targets if is_proton_url(t.get("url") or "")), None)
@@ -364,16 +594,17 @@ def recent_messages(cdp, limit):
         return empty
     session = None
     try:
-        session = cdp.attach(target["targetId"])
+        session = cdp.attach(target["targetId"], deadline)
         result = cdp.call("Runtime.evaluate", {
             "expression": EXTRACT_JS % max(0, min(limit, 50)),
             "returnByValue": True,
-        }, session_id=session)
+        }, session_id=session, deadline=deadline)
+    except CdpClosed:
+        raise
     except CdpError:
         return empty
     finally:
-        # Always detach: an open session makes the browser stream events on
-        # the pipe, and there is exactly one reader (call itself).
+        # Always detach: this session is only needed for the one call.
         if session:
             cdp.detach(session)
     value = (result.get("result") or {}).get("value") or {}
@@ -413,18 +644,20 @@ def authorize_peer(conn):
     return uid == os.geteuid()
 
 
-def handle_request(cdp, request):
+def handle_request(cdp, request, deadline=None):
     try:
         req = json.loads(request)
-    except json.JSONDecodeError:
+    except (ValueError, RecursionError):
         return {"error": "invalid json"}
+    if not isinstance(req, dict):
+        return {"error": "invalid request"}
     method = req.get("method")
     if method == "recent":
         try:
             limit = int(req.get("limit", 7))
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             limit = 7
-        return recent_messages(cdp, limit)
+        return recent_messages(cdp, limit, deadline)
     return {"error": "unknown method"}
 
 
@@ -446,7 +679,7 @@ def cleanup(signum=None, frame=None):
             pass
     # Never leave an orphaned webapp behind: without the broker its DevTools
     # pipe leads nowhere and focus-or-launch would keep focusing a window
-    # whose dropdown and link forwarding are silently dead.
+    # whose message list and link forwarding are silently dead.
     if BROWSER_PROC is not None and BROWSER_PROC.poll() is None:
         try:
             BROWSER_PROC.terminate()
@@ -455,40 +688,82 @@ def cleanup(signum=None, frame=None):
     sys.exit(0)
 
 
+class Job:
+    """One client request waiting for the worker."""
+
+    def __init__(self, request, deadline):
+        self.request = request
+        self.deadline = deadline          # monotonic; the client's patience
+        self.cancelled = threading.Event()
+        self.result = queue.Queue(1)
+
+
+def run_job(cdp, job):
+    """Answer one job, unless nobody is waiting for the answer any more."""
+    if job.cancelled.is_set() or time.monotonic() >= job.deadline:
+        return
+    try:
+        response = handle_request(cdp, job.request, job.deadline)
+    except CdpClosed:
+        raise
+    except Exception as e:  # never let a handler kill the worker
+        log("internal handler error: %r" % e)
+        response = {"error": "internal error"}
+    job.result.put(response)
+
+
 def worker(cdp, jobs, stop):
-    """Owns the CDP pipe. Handles queued client jobs one at a time and sweeps
-    external tabs when idle. There is exactly one reader of the pipe (call(),
-    here in the worker), and every request detaches its CDP session right
-    after use, so the browser emits no session events that could fill the
-    pipe. Any pipe EOF sets `stop` so the main thread shuts the broker down."""
+    """Owns the CDP pipe: answers queued client jobs one at a time and runs
+    the link sweep between them whenever it is due, so neither can starve the
+    other. There is exactly one reader of the pipe (call(), here
+    in the worker). Losing the pipe sets `stop` so the main thread shuts the
+    broker down."""
+    forwarder = Forwarder(cdp)
     last_sweep = 0.0
-    sweep_state = {"main": None}
-    while not stop.is_set():
-        try:
-            job = jobs.get(timeout=0.3)
-        except queue.Empty:
-            job = None
-        except (OSError, ValueError):
-            stop.set()
-            return
-        if job is not None:
-            func, result_q = job
+    try:
+        while not stop.is_set():
             try:
-                result_q.put(func())
-            except CdpError as e:
-                result_q.put(e)
-            except Exception as e:  # never let a handler kill the worker
-                log("internal handler error: %r" % e)
-                result_q.put({"error": "internal error"})
-            continue
-        if time.time() - last_sweep >= SWEEP_INTERVAL:
-            last_sweep = time.time()
-            try:
-                sweep_external(cdp, sweep_state)
-            except CdpError as e:
-                log("sweep: %s" % e)
-                stop.set()
-                return
+                job = jobs.get(timeout=0.3)
+            except queue.Empty:
+                job = None
+            if job is not None:
+                run_job(cdp, job)
+            if time.monotonic() - last_sweep >= SWEEP_INTERVAL:
+                forwarder.sweep()
+                last_sweep = time.monotonic()
+    except CdpClosed as e:
+        log("worker: %s" % e)
+    except Exception as e:
+        log("worker failed: %r" % e)
+    finally:
+        stop.set()
+
+
+def serve_client(conn, jobs):
+    """Read one request, queue it for the worker and send the answer.
+
+    The client is never made to wait past REQUEST_TIMEOUT, and a request
+    that is refused or abandoned leaves nothing behind: a full queue answers
+    "busy" without queueing, and a job whose client gave up is cancelled, so
+    the worker skips it instead of spending DevTools calls on it."""
+    conn.settimeout(CLIENT_READ_TIMEOUT)
+    data = b""
+    while b"\n" not in data and len(data) <= MAX_CLIENT_MSG:
+        chunk = conn.recv(4096)
+        if not chunk:
+            break
+        data += chunk
+    line = data.split(b"\n", 1)[0][:MAX_CLIENT_MSG]
+    job = Job(line, time.monotonic() + REQUEST_TIMEOUT)
+    try:
+        jobs.put_nowait(job)
+        response = job.result.get(timeout=REQUEST_TIMEOUT)
+    except queue.Full:
+        response = {"error": "busy"}
+    except queue.Empty:
+        job.cancelled.set()
+        response = {"error": "timeout"}
+    conn.sendall(json.dumps(response, ensure_ascii=False).encode() + b"\n")
 
 
 def validate_runtime_dir():
@@ -579,7 +854,7 @@ def main():
     globals()["BROWSER_PROC"] = proc
     log("browser started (pid %d), listening on %s" % (proc.pid, os.path.join(RUNTIME_DIR, SOCK_NAME)))
 
-    jobs = queue.Queue()
+    jobs = queue.Queue(MAX_PENDING_JOBS)
     stop = threading.Event()
     threading.Thread(target=worker, args=(cdp, jobs, stop), daemon=True).start()
 
@@ -607,25 +882,9 @@ def main():
             if not authorize_peer(conn):
                 conn.close()
                 continue
-            conn.settimeout(REQUEST_TIMEOUT)
-            data = b""
-            while b"\n" not in data and len(data) <= MAX_CLIENT_MSG:
-                chunk = conn.recv(4096)
-                if not chunk:
-                    break
-                data += chunk
-            line = data.split(b"\n", 1)[0][:MAX_CLIENT_MSG]
             # The CDP work runs on the worker thread so a stalled browser
             # cannot block the accept loop.
-            result_q = queue.Queue()
-            jobs.put((lambda line=line: handle_request(cdp, line), result_q))
-            try:
-                response = result_q.get(timeout=REQUEST_TIMEOUT)
-            except queue.Empty:
-                response = {"error": "timeout"}
-            if isinstance(response, Exception):
-                response = {"error": str(response)}
-            conn.sendall(json.dumps(response, ensure_ascii=False).encode() + b"\n")
+            serve_client(conn, jobs)
         except OSError as e:
             log("client error: %r" % e)
         finally:
