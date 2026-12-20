@@ -54,6 +54,7 @@ class FakeCdp:
         self.close_fails = False
         self.on_event = None
         self.calls = []
+        self.sent = []      # (method, sessionId) of commands sent with notify()
 
     def call(self, method, params=None, **_):
         self.calls.append(method)
@@ -65,15 +66,42 @@ class FakeCdp:
             self.closed.append(params["targetId"])
         return {}
 
+    def notify(self, method, params=None, session_id=None):
+        self.sent.append((method, session_id or (params or {}).get("sessionId")))
+
+    def poll(self, timeout):
+        pass
+
     def attach(self, target_id, deadline=None):
         return "session-" + target_id
 
     def detach(self, session_id):
         pass
 
-    def click(self, opener, url, gesture=True):
+    # What the browser would report.
+
+    def window_open(self, opener, url, gesture=True):
         self.on_event({"method": "Page.windowOpen", "sessionId": "session-" + opener,
                        "params": {"url": url, "userGesture": gesture}})
+
+    def new_window(self, name, opener="mail", waiting=True):
+        info = {"type": "page", "targetId": name, "url": ""}
+        if opener:
+            info["openerId"] = opener
+        self.on_event({"method": "Target.attachedToTarget",
+                       "params": {"sessionId": "popup-" + name, "targetInfo": info,
+                                  "waitingForDebugger": waiting}})
+
+    def first_request(self, name, url, fragment=None):
+        request = {"url": url}
+        if fragment:
+            request["urlFragment"] = fragment
+        self.on_event({"method": "Fetch.requestPaused", "sessionId": "popup-" + name,
+                       "params": {"requestId": "r", "request": request}})
+
+    def released(self):
+        return sorted(session[6:] for method, session in self.sent
+                      if method == "Target.detachFromTarget")
 
 
 def page(target_id, url, opener=None):
@@ -85,10 +113,35 @@ def page(target_id, url, opener=None):
 
 MAIL = page("mail", "https://mail.proton.me/u/0/inbox")
 LINK = "https://example.org/article"
+OTHER = "https://example.net/elsewhere"
+
+
+class SameLink(unittest.TestCase):
+    def test_what_a_browser_may_change(self):
+        for requested, clicked in (
+                (LINK, LINK),
+                ("https://example.org/a?x=1#top", "http://example.org/a?x=1#top"),
+                ("https://example.org/a?x=1&z=3", "https://example.org/a?x=1&fbclid=abc&z=3"),
+                ("https://example.org/a", "http://example.org/a?utm_source=mail")):
+            self.assertTrue(broker.same_link(requested, clicked), (requested, clicked))
+
+    def test_what_makes_it_another_link(self):
+        for requested, clicked in (
+                ("https://example.net/a", "https://example.org/a"),
+                ("https://example.org/b", "https://example.org/a"),
+                ("http://example.org/a", "https://example.org/a"),
+                ("https://example.org/a?x=2", "https://example.org/a?x=1"),
+                ("https://example.org/a?y=2&x=1", "https://example.org/a?x=1&y=2"),
+                ("https://example.org/a?x=1&x=1", "https://example.org/a?x=1"),
+                ("https://example.org/a#other", "https://example.org/a#top"),
+                ("https://example.org:8443/a", "https://example.org/a"),
+                ("https://[bad/a", "https://example.org/a")):
+            self.assertFalse(broker.same_link(requested, clicked), (requested, clicked))
 
 
 class Forwarding(unittest.TestCase):
-    """A link reaches the default browser only on a click the browser reports."""
+    """A link reaches the default browser only on a click the browser
+    reports, and only with the one window that click opened."""
 
     def setUp(self):
         self.now = 100.0
@@ -96,87 +149,186 @@ class Forwarding(unittest.TestCase):
         self.cdp = FakeCdp([MAIL])
         self.forwarder = broker.Forwarder(self.cdp, opener=self.opened.append,
                                           clock=lambda: self.now)
-        self.forwarder.sweep()  # the mail window is now watched
+        self.forwarder.sweep()  # auto-attach is on and the mail window watched
         self.log, broker.log = broker.log, lambda message: None
 
     def tearDown(self):
         broker.log = self.log
 
-    def sweep(self, seconds=broker.SWEEP_INTERVAL):
-        self.now += seconds
-        self.forwarder.sweep()
+    def popup(self, name, url, opener="mail"):
+        """A new window appears and asks for its first URL."""
+        self.cdp.new_window(name, opener)
+        self.forwarder.process()
+        self.cdp.first_request(name, url)
 
-    def test_a_clicked_link_is_opened_once_and_its_tab_closed(self):
-        self.cdp.click("mail", LINK)
-        self.cdp.targets.append(page("tab", "https://example.org/redirected", "mail"))
-        self.sweep()
-        self.sweep()
+    def test_a_clicked_link_is_opened_once_and_its_window_closed(self):
+        self.cdp.window_open("mail", LINK)
+        self.popup("tab", LINK)
+        self.forwarder.process()
+        self.forwarder.sweep()
+        self.forwarder.process()
         self.assertEqual(self.opened, [LINK])
         self.assertEqual(self.cdp.closed, ["tab"])
+        self.assertEqual(self.cdp.released(), [])
 
-    def test_the_click_event_may_arrive_after_the_tab(self):
-        self.cdp.targets.append(page("tab", "", "mail"))
-        self.sweep()
+    def test_a_new_window_is_intercepted_before_it_runs(self):
+        self.cdp.new_window("tab")
+        self.forwarder.process()
+        self.assertEqual(self.cdp.sent, [("Fetch.enable", "popup-tab"),
+                                         ("Runtime.runIfWaitingForDebugger", "popup-tab")])
+
+    def test_the_clicked_link_is_what_opens_not_what_the_browser_requested(self):
+        clicked = "http://example.org/a?utm_source=mail&id=7#top"
+        self.cdp.window_open("mail", clicked)
+        self.cdp.new_window("tab")
+        self.forwarder.process()
+        self.cdp.first_request("tab", "https://example.org/a?id=7", "#top")
+        self.forwarder.process()
+        self.assertEqual(self.opened, [clicked])
+        self.assertEqual(self.cdp.closed, ["tab"])
+
+    def test_a_click_closes_its_own_window_and_no_other(self):
+        self.cdp.window_open("mail", LINK)
+        self.cdp.window_open("mail", OTHER, gesture=False)
+        self.cdp.new_window("scripted")     # the scripted window comes first
+        self.cdp.new_window("clicked")
+        self.forwarder.process()
+        self.cdp.first_request("scripted", OTHER)
+        self.forwarder.process()            # still waiting for the other window
         self.assertEqual(self.opened, [])
-        self.cdp.click("mail", LINK)
-        self.sweep()
+        self.cdp.first_request("clicked", LINK)
+        self.forwarder.process()
         self.assertEqual(self.opened, [LINK])
+        self.assertEqual(self.cdp.closed, ["clicked"])
+        self.assertEqual(self.cdp.released(), ["scripted"])
 
-    def test_a_tab_without_a_click_is_left_alone(self):
-        self.cdp.targets += [page("script", LINK, "mail"), page("extension", "https://example.net/")]
-        self.cdp.click("mail", LINK, gesture=False)
-        for _ in range(10):
-            self.sweep()
-        self.cdp.click("mail", LINK)  # a later click belongs to a later tab
-        self.sweep()
+    def test_two_windows_for_one_click_are_both_left(self):
+        self.cdp.window_open("mail", LINK)
+        self.cdp.new_window("one")
+        self.cdp.new_window("two")
+        self.forwarder.process()
+        self.cdp.first_request("one", LINK)
+        self.cdp.first_request("two", LINK)
+        self.forwarder.process()
         self.assertEqual(self.opened, [])
         self.assertEqual(self.cdp.closed, [])
+        self.assertEqual(self.cdp.released(), ["one", "two"])
 
-    def test_a_tab_that_will_not_close_is_never_opened_twice(self):
+    def test_two_opens_of_one_link_are_both_left(self):
+        self.cdp.window_open("mail", LINK)
+        self.cdp.window_open("mail", LINK, gesture=False)
+        self.popup("one", LINK)
+        self.forwarder.process()
+        self.popup("two", LINK)
+        self.forwarder.process()
+        self.assertEqual(self.opened, [])
+        self.assertEqual(self.cdp.released(), ["one", "two"])
+
+    def test_a_window_without_a_click_is_left_alone(self):
+        self.cdp.window_open("mail", LINK, gesture=False)
+        self.popup("scripted", LINK)
+        self.popup("unannounced", OTHER)
+        self.cdp.new_window("extension", opener=None)
+        self.forwarder.process()
+        self.assertEqual(self.opened, [])
+        self.assertEqual(self.cdp.closed, [])
+        self.forwarder.sweep()
+        self.assertEqual(self.cdp.released(), ["extension", "scripted", "unannounced"])
+
+    def test_a_click_in_another_window_does_not_count(self):
+        self.cdp.targets.append(page("account", "https://account.proton.me/"))
+        self.forwarder.sweep()
+        self.cdp.window_open("account", LINK)
+        self.popup("tab", LINK, opener="mail")
+        self.forwarder.process()
+        self.assertEqual(self.opened, [])
+        self.assertEqual(self.cdp.released(), ["tab"])
+
+    def test_a_window_that_will_not_close_is_never_opened_twice(self):
         self.cdp.close_fails = True
-        self.cdp.click("mail", LINK)
         self.cdp.targets.append(page("tab", LINK, "mail"))
+        self.cdp.window_open("mail", LINK)
+        self.popup("tab", LINK)
+        self.forwarder.process()
         for _ in range(20):
-            self.sweep()
+            self.now += broker.SWEEP_INTERVAL
+            self.forwarder.sweep()
         self.assertEqual(self.opened, [LINK])
         self.assertEqual(self.cdp.calls.count("Target.closeTarget"), broker.CLOSE_ATTEMPTS)
+        self.assertEqual(self.cdp.released(), ["tab"])  # and it loads in the web app
 
     def test_launches_are_rate_limited(self):
         for n in range(broker.LAUNCH_LIMIT + 3):
-            self.cdp.click("mail", "https://example.org/%d" % n)
-            self.cdp.targets.append(page("tab%d" % n, "", "mail"))
-        self.sweep()
+            link = "https://example.org/%d" % n
+            self.cdp.window_open("mail", link)
+            self.popup("tab%d" % n, link)
+            self.forwarder.process()
         self.assertEqual(len(self.opened), broker.LAUNCH_LIMIT)
         self.assertEqual(len(self.cdp.closed), broker.LAUNCH_LIMIT)
-        self.sweep(broker.LAUNCH_WINDOW + 1)
-        self.assertEqual(len(self.opened), broker.LAUNCH_LIMIT)  # judged once
+        self.assertEqual(len(self.cdp.released()), 3)
 
     def test_a_click_expires(self):
-        self.cdp.click("mail", LINK)
-        self.now += broker.GESTURE_TTL + 1
-        self.cdp.targets.append(page("tab", LINK, "mail"))
-        self.sweep()
+        self.cdp.window_open("mail", LINK)
+        self.now += broker.OPEN_TTL + 1
+        self.popup("tab", LINK)
+        self.forwarder.process()
         self.assertEqual(self.opened, [])
+        self.assertEqual(self.cdp.released(), ["tab"])
 
-    def test_the_opener_must_be_on_a_proton_host(self):
-        self.cdp.click("mail", LINK)
-        self.cdp.targets[0] = page("mail", "https://sso.example.org/login")
-        self.cdp.targets.append(page("tab", LINK, "mail"))
-        self.sweep()
+    def test_a_window_that_never_asks_for_a_url_is_let_go(self):
+        self.cdp.window_open("mail", LINK)
+        self.cdp.new_window("silent")
+        self.forwarder.process()
+        self.now += broker.POPUP_WAIT + 1
+        self.forwarder.process()
+        self.assertEqual(self.cdp.released(), ["silent"])
+        self.assertEqual(self.forwarder.popups, {})
+
+    def test_the_opener_must_be_on_a_proton_host_when_clicked(self):
+        self.cdp.on_event({"method": "Page.frameNavigated", "sessionId": "session-mail",
+                           "params": {"frame": {"id": "f", "url": "https://sso.example.org/login"}}})
+        self.cdp.window_open("mail", LINK)
+        self.popup("tab", LINK)
+        self.forwarder.process()
         self.assertEqual(self.opened, [])
         self.assertEqual(self.cdp.closed, [])  # nor is the sign-in window touched
 
     def test_only_web_links_outside_proton_are_forwarded(self):
-        for url in ("https://account.proton.me/", "file:///etc/passwd", "javascript:alert(1)",
-                    "about:blank", "https:///nohost", "https://example.org/" + "a" * 5000, None, 7):
-            self.cdp.click("mail", url)
-        self.assertEqual(len(self.forwarder.grants), 0)
+        for n, url in enumerate(("https://account.proton.me/", "file:///etc/passwd",
+                                 "about:blank", "https://example.org/" + "a" * 5000)):
+            self.cdp.window_open("mail", url)
+            self.popup("tab%d" % n, url)
+            self.forwarder.process()
+        self.assertEqual(self.opened, [])
+        self.assertEqual(self.cdp.closed, [])
 
-    def test_a_click_from_an_unwatched_session_is_ignored(self):
-        self.cdp.on_event({"method": "Page.windowOpen", "sessionId": "someone-else",
-                           "params": {"url": LINK, "userGesture": True}})
-        self.cdp.on_event({"method": "Page.windowOpen", "params": "junk"})
-        self.assertEqual(len(self.forwarder.grants), 0)
+    def test_held_windows_are_capped_and_junk_is_ignored(self):
+        for n in range(broker.MAX_POPUPS + 5):
+            self.cdp.new_window("tab%d" % n)
+        self.assertEqual(len(self.forwarder.popups), broker.MAX_POPUPS)
+        self.assertEqual(len(self.forwarder.releasing), 5)
+        for event in ({"method": "Page.windowOpen", "sessionId": "someone-else",
+                       "params": {"url": LINK, "userGesture": True}},
+                      {"method": "Page.windowOpen", "params": "junk"},
+                      {"method": "Target.attachedToTarget", "params": {"sessionId": 7}},
+                      {"method": "Fetch.requestPaused", "sessionId": "popup-tab0", "params": {"request": 3}}):
+            self.cdp.on_event(event)
+        self.assertEqual(len(self.forwarder.opens), 0)
+
+    def test_sessions_to_existing_pages_are_let_go_when_auto_attach_starts(self):
+        class WithExisting(FakeCdp):
+            def call(self, method, params=None, **_):
+                if method == "Target.setAutoAttach":
+                    self.new_window("existing", opener=None, waiting=False)
+                return super().call(method, params)
+
+        cdp = WithExisting([MAIL])
+        forwarder = broker.Forwarder(cdp, opener=self.opened.append)
+        forwarder.sweep()
+        self.assertEqual(cdp.released(), ["existing"])
+        cdp.new_window("ours", opener=None, waiting=False)  # e.g. recent_messages attaching
+        forwarder.sweep()
+        self.assertEqual(cdp.released(), ["existing"])
 
 
 class Pipe(unittest.TestCase):

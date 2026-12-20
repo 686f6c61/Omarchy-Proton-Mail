@@ -5,6 +5,34 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.0.3] - 2026-12-20
+
+Fix for the finding of the marketplace review of 2.0.2, in the broker.
+
+### Fixed
+
+- **A click is bound to the window it opened.** 2.0.2 paired a click with a
+  new tab by opener alone, so with two tabs from the same page it could
+  forward the clicked link and close the other tab. The browser now hands
+  every new window to the broker paused, with its opener, and the broker
+  intercepts its first request, which names the URL the window was opened
+  for before anything is sent. A window is forwarded and closed only when
+  that request is the link of exactly one window-open of its opener, that
+  one was a click, and no other new window of that opener asks for the same
+  link. When the pairing is not unique nothing is opened and every window
+  involved is left to load in the web app.
+- A forwarded link is no longer requested by the web app first: its window
+  is closed while its request is still held.
+
+### Changed
+
+- The link compared is the one the browser reports for the click; the
+  request may differ from it only the way browsers rewrite links (http
+  upgraded to https, tracking parameters dropped). A link the browser
+  rewrites further stays in the web app.
+- The broker waits on the DevTools pipe when idle, so a new window is dealt
+  with as it appears rather than at the next sweep.
+
 ## [2.0.2] - 2026-12-20
 
 Fixes for the two findings of the marketplace review of 2.0.1. Both are in
@@ -298,6 +326,7 @@ UI, or inline in `~/.config/omarchy/shell.json`:
   live in a single dictionary in `Panel.qml`, easy to extend.
 - Documentation (`README`) available in all six languages.
 
+[2.0.3]: https://github.com/686f6c61/Omarchy-Proton-Mail/releases/tag/v2.0.3
 [2.0.2]: https://github.com/686f6c61/Omarchy-Proton-Mail/releases/tag/v2.0.2
 [2.0.1]: https://github.com/686f6c61/Omarchy-Proton-Mail/releases/tag/v2.0.1
 [2.0.0]: https://github.com/686f6c61/Omarchy-Proton-Mail/releases/tag/v2.0.0
