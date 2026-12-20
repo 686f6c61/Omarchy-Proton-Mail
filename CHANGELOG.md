@@ -5,6 +5,43 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.0.2] - 2026-12-20
+
+Fixes for the two findings of the marketplace review of 2.0.1. Both are in
+the broker, which only runs with "List recent messages" switched on.
+
+### Fixed
+
+- **A browser that stops responding can no longer hold the broker.** The
+  write to the DevTools pipe was a blocking call made before the deadline of
+  the call began, so a browser that stopped reading could block it for good.
+  The pipe is now written without blocking, under the same deadline as the
+  rest of the call; a message the deadline cuts in half is completed ahead
+  of the next one, so the stream stays framed.
+- **Requests nobody waits for are not run, and cannot pile up.** A request
+  whose client timed out used to stay in an unbounded queue and was still
+  run. The queue is now bounded (a full queue answers `busy`), a request
+  carries one deadline for all of its DevTools calls, and a request whose
+  client gave up is cancelled and skipped. The link sweep runs between
+  requests instead of only when the queue is empty, and has its own time
+  budget.
+- **A link is forwarded only on a click, once.** The broker used to send any
+  tab on a non-Proton host to the default browser, whatever had opened it,
+  and did so again on every sweep while closing the tab failed. It now
+  forwards only when the browser reports the window was opened by a user
+  gesture (`Page.windowOpen` with `userGesture`), from a page that is on a
+  Proton host; it opens the URL that was clicked; each tab is judged once,
+  so a tab that will not close is never opened twice; and launches are
+  limited to five in ten seconds.
+
+### Changed
+
+- Tabs the broker has no click for - opened by a script, an extension or a
+  restored session - are left in the web app. Before, they were moved to the
+  default browser.
+- The broker reads one request line from a client for at most 2 seconds
+  (was 15).
+
 ## [2.0.1] - 2026-12-19
 
 ### Added
@@ -261,6 +298,7 @@ UI, or inline in `~/.config/omarchy/shell.json`:
   live in a single dictionary in `Panel.qml`, easy to extend.
 - Documentation (`README`) available in all six languages.
 
+[2.0.2]: https://github.com/686f6c61/Omarchy-Proton-Mail/releases/tag/v2.0.2
 [2.0.1]: https://github.com/686f6c61/Omarchy-Proton-Mail/releases/tag/v2.0.1
 [2.0.0]: https://github.com/686f6c61/Omarchy-Proton-Mail/releases/tag/v2.0.0
 [1.1.5]: https://github.com/686f6c61/Omarchy-Proton-Mail/releases/tag/v1.1.5

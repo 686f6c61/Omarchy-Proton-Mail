@@ -109,9 +109,12 @@ puisse se connecter. Le broker :
 - reçoit cette requête de `bin/omarchy-protonmail-recent`, que le widget
   n'exécute qu'à l'ouverture du panneau ou quand le compteur change ;
 - transmet à votre navigateur par défaut les liens sur lesquels vous cliquez
-  dans un message, pour qu'ils s'ouvrent dans votre profil principal. La
-  fenêtre de l'application elle-même n'est jamais fermée, donc la connexion
-  via un fournisseur d'identité fonctionne.
+  dans un message, pour qu'ils s'ouvrent dans votre profil principal. Il ne
+  le fait que lorsque le navigateur lui-même signale qu'un clic a ouvert le
+  lien, une fois par onglet et au plus cinq fois en dix secondes. Les onglets
+  ouverts par autre chose (un script, une extension) restent où ils sont, et
+  les fenêtres qui naviguent ne sont jamais touchées, donc la connexion via
+  un fournisseur d'identité fonctionne.
 
 Tout processus exécuté sous votre utilisateur se trouve à l'intérieur de cette
 frontière — c'est ainsi que fonctionne un bureau Linux —, et c'est pourquoi

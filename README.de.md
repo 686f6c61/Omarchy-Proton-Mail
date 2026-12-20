@@ -110,9 +110,12 @@ könnte. Der Broker:
 - erhält diese Anfrage von `bin/omarchy-protonmail-recent`, das das Widget nur
   ausführt, wenn das Panel geöffnet wird oder sich der Zähler ändert;
 - leitet Links, die du in einer Nachricht anklickst, an deinen Standardbrowser
-  weiter, damit sie in deinem Hauptprofil aufgehen. Das eigene Fenster der App
-  wird nie geschlossen, die Anmeldung über einen Identitätsanbieter
-  funktioniert also.
+  weiter, damit sie in deinem Hauptprofil aufgehen. Das geschieht nur, wenn
+  der Browser selbst meldet, dass ein Klick den Link geöffnet hat, einmal pro
+  Tab und höchstens fünfmal in zehn Sekunden. Tabs, die etwas anderes öffnet
+  (ein Skript, eine Erweiterung), bleiben, wo sie sind, und Fenster, die
+  navigieren, werden nie angefasst, die Anmeldung über einen
+  Identitätsanbieter funktioniert also.
 
 Jeder Prozess, der unter deinem Benutzer läuft, befindet sich innerhalb dieser
 Grenze — so funktioniert ein Linux-Desktop —, und deshalb ist die Funktion

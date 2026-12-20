@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "io.github.686f6c61.proton-mail",
   "name": "Proton Mail",
-  "version": "2.0.1",
+  "version": "2.0.2",
   "author": "686f6c61",
   "description": "Unread Proton Mail count in the bar, new-mail notifications and an optional list of recent messages",
   "kinds": [

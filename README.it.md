@@ -108,8 +108,12 @@ collegarsi. Il broker:
 - riceve quella richiesta da `bin/omarchy-protonmail-recent`, che il widget
   esegue solo quando il pannello si apre o il contatore cambia;
 - inoltra al browser predefinito i link su cui fai clic in un messaggio, così
-  si aprono nel tuo profilo principale. La finestra dell'app non viene mai
-  chiusa, quindi l'accesso tramite un provider di identità funziona.
+  si aprono nel tuo profilo principale. Lo fa solo quando è il browser stesso
+  a segnalare che il link è stato aperto da un clic, una volta per scheda e
+  al massimo cinque volte in dieci secondi. Le schede aperte da altro (uno
+  script, un'estensione) restano dove sono, e le finestre che navigano non
+  vengono mai toccate, quindi l'accesso tramite un provider di identità
+  funziona.
 
 Ogni processo eseguito con il tuo utente si trova dentro questo confine — è
 così che funziona un desktop Linux — ed è per questo che la funzione va
