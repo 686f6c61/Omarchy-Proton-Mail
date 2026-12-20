@@ -31,16 +31,19 @@ creates/opens its subdirectory, lock and socket relative to a validated
 directory descriptor without following symlinks.
 
 The broker hands a link to the default browser (xdg-open) only when the
-browser itself reports that a click opened it: it watches the Proton pages
-for Page.windowOpen and acts on events flagged userGesture, for http(s)
-URLs outside the exact Proton allowlist, from an opener that is on a Proton
-host at that moment. The clicked URL is opened once and the tab it created
-in the web app is closed. A tab is opened at most once however often
-closing it fails, and launches are rate limited. Every other tab - opened by
-a script, an extension or a restored session - is left exactly where it is:
-the broker neither opens nor closes it. Windows that navigate (a sign-in
-that leaves Proton for an identity provider and comes back) are never
-touched.
+browser itself reports that a click opened it, and only together with the
+one window that click created. It watches the Proton pages for
+Page.windowOpen (which carries userGesture and the URL), and has the browser
+hand over every new window paused, with its opener and, before anything
+loads, the URL of its first request. A window is forwarded and closed only
+when that request is the link of exactly one window-open of its opener, it
+was a click, and no other new window of that opener asks for the same link. When the pairing
+is not unique nothing is opened and every window involved stays in the web
+app. A window is opened at most once however often closing it fails, and
+launches are rate limited. Every other tab - opened by a script, an
+extension or a restored session - is left exactly where it is. Windows that
+navigate (a sign-in that leaves Proton for an identity provider and comes
+back) are never touched.
 
 Nothing in the broker waits on the browser without a deadline: writes to the
 DevTools pipe are non-blocking and share the deadline of the call, every
@@ -100,9 +103,12 @@ CLIENT_READ_TIMEOUT = 2     # a client sends one short line, at once
 MAX_PENDING_JOBS = 4
 
 # Link forwarding (see Forwarder).
-GESTURE_TTL = 10            # seconds a reported click stays usable
-GRANT_WAIT = 3              # seconds a new tab may wait for its click event
-MAX_GRANTS = 16
+OPEN_TTL = 10               # seconds a reported window-open stays on record
+MAX_OPENS = 32
+POPUP_WAIT = 3              # seconds a new window may take to ask for its URL
+MAX_POPUPS = 16             # new windows held at once; more are let through
+NOTIFY_TIMEOUT = 2
+POLL_INTERVAL = 0.2
 LAUNCH_LIMIT = 5            # default-browser launches allowed ...
 LAUNCH_WINDOW = 10          # ... per this many seconds
 CLOSE_ATTEMPTS = 5          # tries at closing a forwarded tab
@@ -247,22 +253,46 @@ class CdpPipe:
         self._send(json.dumps(msg).encode() + b"\0", limit)
         while time.monotonic() < limit:
             for raw in self._pump(limit):
-                try:
-                    msg = json.loads(raw)
-                except json.JSONDecodeError:
-                    continue
-                if not isinstance(msg, dict):
-                    continue
-                if "id" not in msg:
-                    if self.on_event is not None and "method" in msg:
-                        self.on_event(msg)
-                    continue
-                if msg["id"] != msg_id:
-                    continue  # the late answer to a call that timed out
+                msg = self._receive(raw)
+                if msg is None or msg["id"] != msg_id:
+                    continue  # an event, or the answer to an earlier message
                 if "error" in msg:
                     raise CdpError(str(msg["error"]))
                 return msg.get("result") or {}
         raise CdpError("CDP call timed out: " + method)
+
+    def _receive(self, raw):
+        """Decode one message: events go to on_event, answers are returned."""
+        try:
+            msg = json.loads(raw)
+        except (ValueError, RecursionError):
+            return None
+        if not isinstance(msg, dict):
+            return None
+        if "id" in msg:
+            return msg
+        if self.on_event is not None and "method" in msg:
+            self.on_event(msg)
+        return None
+
+    def notify(self, method, params=None, session_id=None):
+        """Send a command without waiting for its answer, which is ignored
+        when it comes. For commands to a paused window, which the browser
+        only answers once the window runs again."""
+        self.next_id += 1
+        msg = {"id": self.next_id, "method": method, "params": params or {}}
+        if session_id:
+            msg["sessionId"] = session_id
+        self._send(json.dumps(msg).encode() + b"\0",
+                   time.monotonic() + NOTIFY_TIMEOUT)
+
+    def poll(self, timeout):
+        """Wait up to `timeout` for events and deliver the ones that came."""
+        got = self._pump(time.monotonic() + timeout)
+        while got:
+            for raw in got:
+                self._receive(raw)
+            got = self._pump(0)
 
     def attach(self, target_id, deadline=None):
         result = self.call("Target.attachToTarget",
@@ -408,6 +438,29 @@ def forwardable_url(url):
     return bool(host) and not is_proton_url(url)
 
 
+def same_link(requested, clicked):
+    """Whether `requested`, the first request of a new window, is the link
+    `clicked` as a browser may send it. Browsers rewrite a link before
+    requesting it - http upgraded to https, tracking parameters dropped
+    from the query - so equality alone would miss ordinary links. Nothing
+    else may differ: same host and port, path and fragment, and the
+    requested parameters are the clicked ones, in order, minus any."""
+    if requested == clicked:
+        return True
+    try:
+        r = urllib.parse.urlsplit(requested)
+        c = urllib.parse.urlsplit(clicked)
+    except ValueError:
+        return False
+    if r.scheme != c.scheme and (c.scheme, r.scheme) != ("http", "https"):
+        return False
+    if (r.netloc.lower(), r.path, r.fragment) != (c.netloc.lower(), c.path, c.fragment):
+        return False
+    clicked_params = iter(c.query.split("&") if c.query else [])
+    return all(param in clicked_params
+               for param in (r.query.split("&") if r.query else []))
+
+
 def open_in_default_browser(url):
     # setsid -f forks and returns at once, so the child is reaped here and
     # the opener is not left behind as a zombie of the broker.
@@ -418,60 +471,134 @@ def open_in_default_browser(url):
         log("could not forward a link: %r" % e)
 
 
+PAGES_ONLY = [{"type": "page", "exclude": False}, {"exclude": True}]
+
+
 class Forwarder:
     """Hands links the user clicked in Proton Mail to the default browser.
 
     Starting a program outside the web app's profile is the one thing the
-    broker does on a page's behalf, so it is tied to evidence of a click and
-    not to the mere existence of a tab:
+    broker does on a page's behalf, so it happens only for a click the
+    browser reports, and only together with the one window that click
+    created. Two streams of browser events are paired:
 
-    - The broker keeps a DevTools session with Page events on every page
-      that is on a Proton host. When such a page opens a window the browser
-      emits Page.windowOpen with `userGesture`, its own record of whether a
-      user activation was behind it. Only events with userGesture true, for
-      a forwardable URL, become a grant; a grant lasts GESTURE_TTL seconds.
-    - A new tab is forwarded only when its opener holds a grant and is on a
-      Proton host right now. What is opened is the URL of the grant - the
-      link that was clicked - and each grant is used once.
-    - A tab is judged once. After a forward only closing is retried, at most
-      CLOSE_ATTEMPTS times, so a tab that will not close cannot make the
-      same URL open again.
-    - At most LAUNCH_LIMIT launches per LAUNCH_WINDOW seconds.
+    - Window-opens. The broker keeps a DevTools session with Page events on
+      every page that is on a Proton host. When such a page opens a window
+      the browser emits Page.windowOpen with the URL and `userGesture`, its
+      own record of whether a user activation was behind it. Every one is
+      kept for OPEN_TTL seconds, clicks and scripted opens alike.
+    - New windows. Browser-level auto-attach hands over every new page
+      paused, with its target id and its opener. The broker intercepts its
+      first document request (Fetch) and lets it run: the request stops
+      before anything is sent and names the exact URL the window was opened
+      for. That ties a URL to one particular window.
 
-    Every other tab is left alone - neither opened elsewhere nor closed.
+    A new window is forwarded only when all of this holds:
+
+    - its request is the link of exactly one window-open on record from its
+      opener (same_link), and that one was a click made while the opener
+      was on a Proton host;
+    - no other new window of that opener is asking for that same link, and
+      none is still to name its URL;
+    - the link is http(s), outside Proton, and the launch limit allows it.
+
+    Then the clicked link is opened in the default browser and that same
+    window is closed, its request never sent. In every other case - no click, or more
+    than one candidate on either side - nothing is opened and every window
+    involved is released to load in the web app as if the broker were not
+    there. A window is decided once: after a forward only closing is
+    retried, CLOSE_ATTEMPTS times at most, and then it too is released.
+
+    on_event() only records what the browser said; all the acting is done
+    in process() and sweep(), outside the pipe's read loop.
     """
 
     def __init__(self, cdp, opener=open_in_default_browser, clock=time.monotonic):
         self.cdp = cdp
         self.opener = opener
         self.clock = clock
+        self.auto = False      # browser-level auto-attach is on
+        self.strays = None     # sessions auto-attach made to existing pages
         self.sessions = {}     # watched page targetId -> sessionId
-        self.by_session = {}   # sessionId -> targetId
-        self.grants = collections.deque(maxlen=MAX_GRANTS)  # (opener, url, time)
-        self.seen = {}         # targetId -> first seen, None once judged
-        self.closing = {}      # forwarded targetId -> close attempts left
+        self.by_session = {}   # sessionId -> watched targetId
+        self.urls = {}         # watched targetId -> its current URL
+        self.opens = collections.deque(maxlen=MAX_OPENS)
+        self.popups = {}       # sessionId -> new window not yet decided
+        self.arrived = collections.deque()  # sessions of windows to start
+        self.releasing = set() # sessions to let go, retried until sent
+        self.closing = {}      # forwarded targetId -> [attempts left, session]
         self.launches = collections.deque()
         cdp.on_event = self.on_event
+
+    # -- what the browser reports --------------------------------------
 
     def on_event(self, msg):
         method = msg.get("method")
         params = msg.get("params")
+        session = msg.get("sessionId")
         if not isinstance(params, dict):
             return
-        if method == "Target.detachedFromTarget":
-            self.forget(self.by_session.get(params.get("sessionId")))
-        elif method == "Page.windowOpen":
-            opener = self.by_session.get(msg.get("sessionId"))
+        if method == "Target.attachedToTarget":
+            self.attached(params)
+        elif method == "Target.detachedFromTarget":
+            gone = params.get("sessionId")
+            self.forget(self.by_session.get(gone))
+            self.popups.pop(gone, None)
+            self.releasing.discard(gone)
+        elif method == "Page.windowOpen" and session in self.by_session:
+            opener = self.by_session[session]
             url = params.get("url")
-            if (opener and params.get("userGesture") is True
-                    and forwardable_url(url)):
-                self.grants.append((opener, url, self.clock()))
+            self.opens.append({
+                "opener": opener,
+                "url": url if isinstance(url, str) else "",
+                "click": params.get("userGesture") is True
+                         and is_proton_url(self.urls.get(opener) or ""),
+                "time": self.clock(),
+            })
+        elif method == "Page.frameNavigated" and session in self.by_session:
+            frame = params.get("frame")
+            if isinstance(frame, dict) and not frame.get("parentId"):
+                url = frame.get("url")
+                self.urls[self.by_session[session]] = url if isinstance(url, str) else ""
+        elif method == "Fetch.requestPaused" and session in self.popups:
+            popup = self.popups[session]
+            request = params.get("request")
+            if popup["url"] is None and isinstance(request, dict):
+                url = request.get("url")
+                fragment = request.get("urlFragment")
+                if isinstance(url, str):
+                    popup["url"] = url + (fragment if isinstance(fragment, str) else "")
+
+    def attached(self, params):
+        session = params.get("sessionId")
+        info = params.get("targetInfo")
+        if not isinstance(session, str) or not isinstance(info, dict):
+            return
+        if params.get("waitingForDebugger") is not True:
+            # Not a new window. While auto-attach is being switched on these
+            # are its sessions to the pages that already exist, which are
+            # not needed; at any other time it is one of our own attaches.
+            if self.strays is not None:
+                self.strays.append(session)
+            return
+        target = info.get("targetId")
+        opener = info.get("openerId")
+        if (info.get("type") != "page" or not isinstance(target, str)
+                or not isinstance(opener, str) or len(self.popups) >= MAX_POPUPS):
+            self.releasing.add(session)
+            return
+        self.popups[session] = {"target": target, "opener": opener,
+                                "since": self.clock(), "url": None}
+        self.arrived.append(session)
+
+    # -- acting on it --------------------------------------------------
 
     def forget(self, target_id):
         session = self.sessions.pop(target_id, None)
         self.by_session.pop(session, None)
+        self.urls.pop(target_id, None)
 
-    def watch(self, target_id, deadline):
+    def watch(self, target_id, url, deadline):
         try:
             session = self.cdp.attach(target_id, deadline)
         except CdpClosed:
@@ -480,6 +607,7 @@ class Forwarder:
             return
         self.sessions[target_id] = session
         self.by_session[session] = target_id
+        self.urls[target_id] = url
         try:
             self.cdp.call("Page.enable", session_id=session, deadline=deadline)
         except CdpClosed:
@@ -488,19 +616,35 @@ class Forwarder:
             self.forget(target_id)
             self.cdp.detach(session)
 
-    def take_grant(self, opener, pages, now):
-        """Use up the oldest live grant of this opener, if it has one."""
-        while self.grants and now - self.grants[0][2] > GESTURE_TTL:
-            self.grants.popleft()
-        if not opener or opener not in self.sessions:
-            return None
-        if not is_proton_url((pages.get(opener) or {}).get("url") or ""):
-            return None
-        for grant in self.grants:
-            if grant[0] == opener:
-                self.grants.remove(grant)
-                return grant[1]
-        return None
+    def enable_auto_attach(self, deadline):
+        self.strays = []
+        try:
+            self.cdp.call("Target.setAutoAttach", {
+                "autoAttach": True, "waitForDebuggerOnStart": True,
+                "flatten": True, "filter": PAGES_ONLY}, deadline=deadline)
+            self.auto = True
+        except CdpClosed:
+            raise
+        except CdpError:
+            pass
+        finally:
+            self.releasing.update(self.strays)
+            self.strays = None
+
+    def release(self, session):
+        """Let a window go: stop intercepting, let it run, and detach. It
+        then loads in the web app as if the broker had never seen it."""
+        self.popups.pop(session, None)
+        self.releasing.add(session)
+        try:
+            self.cdp.notify("Fetch.disable", session_id=session)
+            self.cdp.notify("Runtime.runIfWaitingForDebugger", session_id=session)
+            self.cdp.notify("Target.detachFromTarget", {"sessionId": session})
+        except CdpClosed:
+            raise
+        except CdpError:
+            return  # stays in self.releasing; sweep() tries again
+        self.releasing.discard(session)
 
     def allow_launch(self, now):
         while self.launches and now - self.launches[0] > LAUNCH_WINDOW:
@@ -511,21 +655,89 @@ class Forwarder:
         return True
 
     def close(self, target_id, deadline):
-        self.closing[target_id] -= 1
+        entry = self.closing[target_id]
+        entry[0] -= 1
         try:
             self.cdp.call("Target.closeTarget", {"targetId": target_id},
                           deadline=deadline)
         except CdpClosed:
             raise
         except CdpError:
-            if self.closing[target_id] > 0:
+            if entry[0] > 0:
                 return
-            log("a forwarded tab would not close; leaving it open")
+            log("a forwarded tab would not close; leaving it in the web app")
+            del self.closing[target_id]
+            self.release(entry[1])
+            return
         del self.closing[target_id]
 
-    def sweep(self):
+    def decide(self, opener, sessions, now):
+        """Settle the new windows of one opener, all of which have named
+        their URL: forward each window bound to exactly one click that is
+        bound to no other window, and release the rest."""
+        opens = [o for o in self.opens if o["opener"] == opener]
+        matches = {s: [o for o in opens if same_link(self.popups[s]["url"], o["url"])]
+                   for s in sessions}
+        for session in sessions:
+            mine = matches[session]
+            bound = (len(mine) == 1 and mine[0]["click"]
+                     and sum(mine[0] in other for other in matches.values()) == 1
+                     and forwardable_url(mine[0]["url"])
+                     and opener in self.sessions)
+            if not bound:
+                self.release(session)
+                continue
+            self.opens.remove(mine[0])
+            if not self.allow_launch(now):
+                log("too many links at once; leaving a tab in the web app")
+                self.release(session)
+                continue
+            target_id = self.popups.pop(session)["target"]
+            self.opener(mine[0]["url"])       # the link that was clicked
+            self.closing[target_id] = [CLOSE_ATTEMPTS, session]
+            self.close(target_id, time.monotonic() + SWEEP_BUDGET)
+
+    def process(self):
+        """Act on what on_event() recorded. Never blocks on an answer from
+        a paused window: commands to one are sent with notify()."""
         now = self.clock()
+        for session in list(self.releasing):
+            self.release(session)
+        while self.arrived:
+            session = self.arrived.popleft()
+            if session not in self.popups:
+                continue
+            try:
+                self.cdp.notify("Fetch.enable", {"patterns": [
+                    {"urlPattern": "*", "resourceType": "Document"}]},
+                    session_id=session)
+                self.cdp.notify("Runtime.runIfWaitingForDebugger", session_id=session)
+            except CdpClosed:
+                raise
+            except CdpError:
+                self.release(session)
+        while self.opens and now - self.opens[0]["time"] > OPEN_TTL:
+            self.opens.popleft()
+        for session, popup in list(self.popups.items()):
+            if popup["url"] is None and now - popup["since"] > POPUP_WAIT:
+                self.release(session)
+        # The windows of an opener are decided together, once each has
+        # named its URL, so two windows for one link are seen side by side.
+        ready = {}
+        waiting = set()
+        for session, popup in self.popups.items():
+            if popup["url"] is None:
+                waiting.add(popup["opener"])
+            else:
+                ready.setdefault(popup["opener"], []).append(session)
+        for opener, sessions in ready.items():
+            if opener not in waiting:
+                self.decide(opener, sessions, now)
+
+    def sweep(self):
         deadline = time.monotonic() + SWEEP_BUDGET
+        if not self.auto:
+            self.enable_auto_attach(deadline)
         targets = page_targets(self.cdp, deadline)
         if targets is None:
             return
@@ -534,36 +746,16 @@ class Forwarder:
         for target_id in list(self.sessions):
             if target_id not in pages:
                 self.forget(target_id)
-        for known in (self.seen, self.closing):
-            for target_id in list(known):
-                if target_id not in pages:
-                    del known[target_id]
-        for target_id, target in pages.items():
-            if target_id not in self.sessions and is_proton_url(target.get("url") or ""):
-                self.watch(target_id, deadline)
-        for target_id, target in pages.items():
-            if target_id in self.closing:
+        for target_id in list(self.closing):
+            if target_id not in pages:
+                del self.closing[target_id]
+            else:
                 self.close(target_id, deadline)
-                continue
-            if target_id in self.sessions:
-                continue
-            first = self.seen.setdefault(target_id, now)
-            if first is None:
-                continue
-            url = self.take_grant(target.get("openerId"), pages, now)
-            if url is None:
-                # The click event and the new tab travel separately, so a
-                # tab gets a short while for its event to arrive.
-                if now - first >= GRANT_WAIT:
-                    self.seen[target_id] = None
-                continue
-            self.seen[target_id] = None
-            if not self.allow_launch(now):
-                log("too many links at once; leaving a tab in the web app")
-                continue
-            self.opener(url)
-            self.closing[target_id] = CLOSE_ATTEMPTS
-            self.close(target_id, deadline)
+        for target_id, target in pages.items():
+            url = target.get("url") or ""
+            if self.auto and target_id not in self.sessions and is_proton_url(url):
+                self.watch(target_id, url, deadline)
+        self.process()
 
 
 def parse_row(row):
@@ -716,18 +908,22 @@ def worker(cdp, jobs, stop):
     """Owns the CDP pipe: answers queued client jobs one at a time and runs
     the link sweep between them whenever it is due, so neither can starve the
     other. There is exactly one reader of the pipe (call(), here
-    in the worker). Losing the pipe sets `stop` so the main thread shuts the
-    broker down."""
+    in the worker): when there is no job it waits on the pipe itself, so a
+    new window is dealt with as it appears. Losing the pipe sets `stop` so
+    the main thread shuts the broker down."""
     forwarder = Forwarder(cdp)
     last_sweep = 0.0
     try:
         while not stop.is_set():
             try:
-                job = jobs.get(timeout=0.3)
+                job = jobs.get_nowait()
             except queue.Empty:
                 job = None
             if job is not None:
                 run_job(cdp, job)
+            else:
+                cdp.poll(POLL_INTERVAL)   # events, as soon as they come
+            forwarder.process()
             if time.monotonic() - last_sweep >= SWEEP_INTERVAL:
                 forwarder.sweep()
                 last_sweep = time.monotonic()
