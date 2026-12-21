@@ -509,6 +509,13 @@ class Forwarder:
     there. A window is decided once: after a forward only closing is
     retried, CLOSE_ATTEMPTS times at most, and then it too is released.
 
+    A window-open on record is used up by the windows it was weighed
+    against. Whenever a new window leaves the broker's hands without being
+    forwarded - released as unbound, never naming its URL, over the cap,
+    or gone before it was decided - every window-open then on record from
+    its opener is retired (retire), clicks included. A window that comes
+    later can only be bound to a click reported after that.
+
     on_event() only records what the browser said; all the acting is done
     in process() and sweep(), outside the pipe's read loop.
     """
@@ -543,7 +550,11 @@ class Forwarder:
         elif method == "Target.detachedFromTarget":
             gone = params.get("sessionId")
             self.forget(self.by_session.get(gone))
-            self.popups.pop(gone, None)
+            popup = self.popups.pop(gone, None)
+            if popup:
+                # Gone before it was decided: which click it answered will
+                # never be known, so none of its opener's may be used.
+                self.retire(popup["opener"])
             self.releasing.discard(gone)
         elif method == "Page.windowOpen" and session in self.by_session:
             opener = self.by_session[session]
@@ -585,6 +596,8 @@ class Forwarder:
         opener = info.get("openerId")
         if (info.get("type") != "page" or not isinstance(target, str)
                 or not isinstance(opener, str) or len(self.popups) >= MAX_POPUPS):
+            if isinstance(opener, str):
+                self.retire(opener)  # a window of its that will not be examined
             self.releasing.add(session)
             return
         self.popups[session] = {"target": target, "opener": opener,
@@ -631,10 +644,19 @@ class Forwarder:
             self.releasing.update(self.strays)
             self.strays = None
 
+    def retire(self, opener):
+        """Drop every window-open on record from `opener`, clicks and
+        scripted opens alike, so that none can be bound to a later window."""
+        self.opens = collections.deque(
+            (o for o in self.opens if o["opener"] != opener), maxlen=MAX_OPENS)
+
     def release(self, session):
         """Let a window go: stop intercepting, let it run, and detach. It
-        then loads in the web app as if the broker had never seen it."""
-        self.popups.pop(session, None)
+        then loads in the web app as if the broker had never seen it. If it
+        was still undecided, its opener's window-opens are retired with it."""
+        popup = self.popups.pop(session, None)
+        if popup:
+            self.retire(popup["opener"])
         self.releasing.add(session)
         try:
             self.cdp.notify("Fetch.disable", session_id=session)
@@ -674,28 +696,35 @@ class Forwarder:
     def decide(self, opener, sessions, now):
         """Settle the new windows of one opener, all of which have named
         their URL: forward each window bound to exactly one click that is
-        bound to no other window, and release the rest."""
+        bound to no other window, and release the rest. Releasing any of
+        them retires what is left on record from the opener, so the group's
+        window-opens cannot be bound to a window that comes later."""
         opens = [o for o in self.opens if o["opener"] == opener]
         matches = {s: [o for o in opens if same_link(self.popups[s]["url"], o["url"])]
                    for s in sessions}
+        forward, leave = [], []
         for session in sessions:
             mine = matches[session]
             bound = (len(mine) == 1 and mine[0]["click"]
                      and sum(mine[0] in other for other in matches.values()) == 1
                      and forwardable_url(mine[0]["url"])
                      and opener in self.sessions)
-            if not bound:
-                self.release(session)
-                continue
-            self.opens.remove(mine[0])
+            (forward if bound else leave).append(session)
+        # The bound windows first: each uses up its own click. Only then
+        # are the others released, which retires the rest of the record.
+        for session in forward:
+            click = matches[session][0]
+            self.opens.remove(click)
             if not self.allow_launch(now):
                 log("too many links at once; leaving a tab in the web app")
-                self.release(session)
+                leave.append(session)
                 continue
             target_id = self.popups.pop(session)["target"]
-            self.opener(mine[0]["url"])       # the link that was clicked
+            self.opener(click["url"])         # the link that was clicked
             self.closing[target_id] = [CLOSE_ATTEMPTS, session]
             self.close(target_id, time.monotonic() + SWEEP_BUDGET)
+        for session in leave:
+            self.release(session)
 
     def process(self):
         """Act on what on_event() recorded. Never blocks on an answer from

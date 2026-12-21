@@ -5,6 +5,31 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.0.4] - 2026-12-21
+
+Fix for the finding of the marketplace review of 2.0.3, in the broker.
+
+### Fixed
+
+- **A released window takes its opener's clicks with it.** When 2.0.3 left
+  an ambiguous group of windows in the web app, the clicks it had weighed
+  them against stayed on record for up to ten seconds, so a window that
+  came later from the same page could still be bound to one of them. Now,
+  whenever a new window leaves the broker without being forwarded -
+  released as unbound, never naming its URL, over the cap, rate limited or
+  gone before it was decided - every window-open on record from its opener
+  is retired, clicks and scripted opens alike. A later window can only be
+  bound to a click the browser reports after that.
+
+### Changed
+
+- A link clicked again right after its first window was left in the web
+  app is now forwarded; before, the stale record of the first click made
+  the second one ambiguous for ten seconds.
+- A click whose window has not appeared yet is retired too if another
+  window of the same page is released in the meantime. That link then
+  opens in the web app.
+
 ## [2.0.3] - 2026-12-20
 
 Fix for the finding of the marketplace review of 2.0.2, in the broker.
@@ -326,6 +351,7 @@ UI, or inline in `~/.config/omarchy/shell.json`:
   live in a single dictionary in `Panel.qml`, easy to extend.
 - Documentation (`README`) available in all six languages.
 
+[2.0.4]: https://github.com/686f6c61/Omarchy-Proton-Mail/releases/tag/v2.0.4
 [2.0.3]: https://github.com/686f6c61/Omarchy-Proton-Mail/releases/tag/v2.0.3
 [2.0.2]: https://github.com/686f6c61/Omarchy-Proton-Mail/releases/tag/v2.0.2
 [2.0.1]: https://github.com/686f6c61/Omarchy-Proton-Mail/releases/tag/v2.0.1
