@@ -224,6 +224,115 @@ class Forwarding(unittest.TestCase):
         self.assertEqual(self.opened, [])
         self.assertEqual(self.cdp.released(), ["one", "two"])
 
+    def test_a_released_group_takes_its_clicks_with_it(self):
+        self.cdp.window_open("mail", LINK)
+        self.cdp.new_window("one")
+        self.cdp.new_window("two")
+        self.forwarder.process()
+        self.cdp.first_request("one", LINK)
+        self.cdp.first_request("two", LINK)
+        self.forwarder.process()            # ambiguous: both are released
+        self.assertEqual(len(self.forwarder.opens), 0)
+        self.popup("later", LINK)           # alone now, and asking for that link
+        self.forwarder.process()
+        self.assertEqual(self.opened, [])
+        self.assertEqual(self.cdp.closed, [])
+        self.assertEqual(self.cdp.released(), ["later", "one", "two"])
+
+    def test_a_click_no_window_answered_goes_with_the_window_released(self):
+        self.cdp.window_open("mail", LINK)
+        self.popup("rewritten", "https://example.org/somewhere-else")
+        self.forwarder.process()            # matches nothing: released
+        self.assertEqual(len(self.forwarder.opens), 0)
+        self.popup("later", LINK)
+        self.forwarder.process()
+        self.assertEqual(self.opened, [])
+        self.assertEqual(self.cdp.released(), ["later", "rewritten"])
+
+    def test_a_scripted_window_released_retires_a_click_it_did_not_match(self):
+        self.cdp.window_open("mail", LINK)                  # its window never comes
+        self.cdp.window_open("mail", OTHER, gesture=False)
+        self.popup("scripted", OTHER)
+        self.forwarder.process()
+        self.popup("later", LINK)
+        self.forwarder.process()
+        self.assertEqual(self.opened, [])
+        self.assertEqual(self.cdp.released(), ["later", "scripted"])
+
+    def test_a_silent_window_takes_its_openers_clicks_with_it(self):
+        self.cdp.window_open("mail", LINK)
+        self.cdp.new_window("silent")
+        self.forwarder.process()
+        self.now += broker.POPUP_WAIT + 1
+        self.forwarder.process()
+        self.assertEqual(len(self.forwarder.opens), 0)
+        self.popup("later", LINK)
+        self.forwarder.process()
+        self.assertEqual(self.opened, [])
+        self.assertEqual(self.cdp.released(), ["later", "silent"])
+
+    def test_a_window_gone_before_it_was_decided_takes_them_too(self):
+        self.cdp.window_open("mail", LINK)
+        self.cdp.new_window("gone")
+        self.forwarder.process()
+        self.cdp.on_event({"method": "Target.detachedFromTarget",
+                           "params": {"sessionId": "popup-gone"}})
+        self.popup("later", LINK)
+        self.forwarder.process()
+        self.assertEqual(self.opened, [])
+        self.assertEqual(self.cdp.released(), ["later"])
+
+    def test_a_window_over_the_cap_takes_them_too(self):
+        self.cdp.window_open("mail", LINK)
+        for n in range(broker.MAX_POPUPS + 1):
+            self.cdp.new_window("tab%d" % n)
+        self.assertEqual(len(self.forwarder.opens), 0)
+
+    def test_a_rate_limited_window_takes_them_too(self):
+        self.forwarder.launches.extend([self.now] * broker.LAUNCH_LIMIT)
+        self.cdp.window_open("mail", LINK)
+        self.cdp.window_open("mail", OTHER)
+        self.popup("limited", LINK)
+        self.forwarder.process()
+        self.forwarder.launches.clear()     # the limit is lifted; the click has not expired
+        self.popup("later", OTHER)
+        self.forwarder.process()
+        self.assertEqual(self.opened, [])
+        self.assertEqual(self.cdp.released(), ["later", "limited"])
+
+    def test_a_click_made_after_a_release_is_forwarded(self):
+        self.cdp.window_open("mail", LINK)
+        self.popup("rewritten", "https://example.org/somewhere-else")
+        self.forwarder.process()
+        self.cdp.window_open("mail", LINK)  # the user clicks again
+        self.popup("again", LINK)
+        self.forwarder.process()
+        self.assertEqual(self.opened, [LINK])
+        self.assertEqual(self.cdp.closed, ["again"])
+        self.assertEqual(self.cdp.released(), ["rewritten"])
+
+    def test_a_release_leaves_the_clicks_of_other_windows(self):
+        self.cdp.targets.append(page("account", "https://account.proton.me/"))
+        self.forwarder.sweep()
+        self.cdp.window_open("account", LINK)
+        self.popup("stray", OTHER, opener="mail")
+        self.forwarder.process()            # released; "mail" has nothing on record
+        self.popup("tab", LINK, opener="account")
+        self.forwarder.process()
+        self.assertEqual(self.opened, [LINK])
+        self.assertEqual(self.cdp.closed, ["tab"])
+
+    def test_a_clean_forward_keeps_a_click_whose_window_is_yet_to_come(self):
+        self.cdp.window_open("mail", LINK)
+        self.cdp.window_open("mail", OTHER)
+        self.popup("first", LINK)
+        self.forwarder.process()
+        self.popup("second", OTHER)
+        self.forwarder.process()
+        self.assertEqual(self.opened, [LINK, OTHER])
+        self.assertEqual(self.cdp.closed, ["first", "second"])
+        self.assertEqual(self.cdp.released(), [])
+
     def test_a_window_without_a_click_is_left_alone(self):
         self.cdp.window_open("mail", LINK, gesture=False)
         self.popup("scripted", LINK)
