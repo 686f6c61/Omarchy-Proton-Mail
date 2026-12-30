@@ -5,6 +5,21 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- `browser` setting (`--browser`): optionally pin Proton Mail and clicked
+  `http(s)` links to `"helium"` without touching `PATH`, `XDG_*`, `BROWSER`,
+  or the system default browser. Defaults to `"default"`.
+- Direct forwarding to a pinned browser via `setsid -f <binary> -- <url>`,
+  refusing non-`http(s)` URLs and refusing to fall back to a different browser.
+- `focusOnLinkOpen` setting (`--focus-on-link-open`): in Hyprland, focus a
+  matching non-`mail.proton` window of the target browser after forwarding a
+  link, using `hl.dsp.focus` with a legacy `focuswindow` fallback.
+- `--auto` flag on `bin/omarchy-protonmail-focus-or-launch` to read
+  `showMessages`, `browser` and `focusOnLinkOpen` from `shell.json`.
+
 ## [2.0.4] - 2026-12-21
 
 Fix for the finding of the marketplace review of 2.0.3, in the broker.

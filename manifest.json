@@ -21,7 +21,9 @@
       "notify": true,
       "showMessages": false,
       "recentCount": 5,
-      "nickname": ""
+      "nickname": "",
+      "browser": "default",
+      "focusOnLinkOpen": false
     },
     "schema": [
       {
@@ -54,6 +56,20 @@
         "label": "Nickname",
         "defaultValue": "",
         "description": "Custom text for the panel header when there is no unread mail. Leave empty for the default."
+      },
+      {
+        "key": "browser",
+        "type": "string",
+        "label": "Browser",
+        "defaultValue": "default",
+        "description": "Browser to open Proton Mail and forwarded links in: \"default\" (system default) or \"helium\"."
+      },
+      {
+        "key": "focusOnLinkOpen",
+        "type": "boolean",
+        "label": "Focus browser on link click",
+        "description": "Bring the target browser window into focus in Hyprland after forwarding a clicked link.",
+        "defaultValue": false
       }
     ]
   },

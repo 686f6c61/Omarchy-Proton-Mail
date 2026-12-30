@@ -4,10 +4,14 @@
 # workspace), or open Proton Mail when there is none.
 #
 # Usage:
-#   omarchy-protonmail-focus-or-launch              # plain web app window
-#   omarchy-protonmail-focus-or-launch --messages   # through the broker, so
-#                                                   # the widget can list
-#                                                   # recent messages
+#   omarchy-protonmail-focus-or-launch [options]
+#
+# Options:
+#   --plain               plain web app window (default)
+#   --messages            through the broker, so the widget can list recent messages
+#   --auto                read showMessages, browser and focusOnLinkOpen from shell.json
+#   --browser <name>      browser to launch and forward links to ("default" or "helium")
+#   --focus-on-link-open  focus the target browser window in Hyprland on link click
 #
 # Either way the browser is started by omarchy-protonmail-broker, which lives
 # beside this script: it owns the dedicated browser profile, and with
@@ -20,10 +24,75 @@
 set -euo pipefail
 
 here=$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")
+shell_json="${XDG_CONFIG_HOME:-$HOME/.config}/omarchy/shell.json"
 
-mode=(--plain)
-if [[ ${1:-} == "--messages" ]]; then
-  mode=()
+plain=1
+browser=""
+focus_on_link_open=0
+
+while (($# > 0)); do
+  case "$1" in
+    --messages)
+      plain=0
+      ;;
+    --plain)
+      plain=1
+      ;;
+    --auto)
+      if [[ -r $shell_json ]]; then
+        cfg=$(jq -r '
+          [
+            (.bar.layout // {} | to_entries[]?.value[]?),
+            (.plugins // [] | .[]?)
+          ]
+          | map(select(type == "object" and .id == "io.github.686f6c61.proton-mail"))
+          | first // {}
+          | [
+              (if (.showMessages == true or .showMessages == "true" or .showMessages == 1 or .showMessages == "1") then "1" else "0" end),
+              ((.browser // "default") | tostring | ascii_downcase),
+              (if (.focusOnLinkOpen == true or .focusOnLinkOpen == "true" or .focusOnLinkOpen == 1 or .focusOnLinkOpen == "1") then "1" else "0" end)
+            ]
+          | @tsv
+        ' "$shell_json" 2>/dev/null || true)
+        if [[ -n $cfg ]]; then
+          IFS=$'\t' read -r cfg_messages cfg_browser cfg_focus <<<"$cfg"
+          [[ $cfg_messages == "1" ]] && plain=0 || plain=1
+          [[ -n $cfg_browser && -z $browser ]] && browser="$cfg_browser"
+          [[ $cfg_focus == "1" ]] && focus_on_link_open=1
+        fi
+      fi
+      ;;
+    --browser)
+      if (($# < 2)); then
+        echo "usage: omarchy-protonmail-focus-or-launch [--plain|--messages|--auto] [--browser <name>] [--focus-on-link-open]" >&2
+        exit 2
+      fi
+      browser="$2"
+      shift
+      ;;
+    --browser=*)
+      browser="${1#--browser=}"
+      ;;
+    --focus-on-link-open)
+      focus_on_link_open=1
+      ;;
+    *)
+      echo "usage: omarchy-protonmail-focus-or-launch [--plain|--messages|--auto] [--browser <name>] [--focus-on-link-open]" >&2
+      exit 2
+      ;;
+  esac
+  shift
+done
+
+broker_args=()
+if ((plain)); then
+  broker_args+=(--plain)
+fi
+if [[ -n $browser && $browser != "default" ]]; then
+  broker_args+=(--browser "$browser")
+fi
+if ((focus_on_link_open)); then
+  broker_args+=(--focus-on-link-open)
 fi
 
 # Deadline AND producer-side byte ceiling on the window list.
@@ -39,5 +108,5 @@ if [[ -n $address ]]; then
   hyprctl dispatch "hl.dsp.focus({ window = \"address:$address\" })" >/dev/null 2>&1 ||
     hyprctl dispatch focuswindow "address:$address" >/dev/null
 else
-  setsid "$here/omarchy-protonmail-broker" "${mode[@]}" >/dev/null 2>&1 &
+  setsid "$here/omarchy-protonmail-broker" "${broker_args[@]}" </dev/null >/dev/null 2>&1 &
 fi

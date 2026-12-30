@@ -65,6 +65,7 @@ import json
 import os
 import queue
 import select
+import shutil
 import signal
 import socket
 import stat
@@ -317,6 +318,24 @@ CHROMIUM_BROWSERS = ("chromium", "google-chrome", "brave", "microsoft-edge",
                      "opera", "vivaldi", "helium")
 FALLBACK_BROWSERS = ("google-chrome.desktop", "chromium.desktop",
                      "brave-browser.desktop")
+BROWSER_SPECS = {
+    "helium": {
+        "desktops": ("helium.desktop", "helium-browser.desktop", "com.imput.helium.desktop"),
+        "bins": ("helium-browser", "helium"),
+        "classes": ("helium",),
+        "label": "Helium",
+    },
+}
+DEFAULT_BROWSER_CLASSES = {
+    "helium": ("helium",),
+    "google-chrome": ("google-chrome",),
+    "chromium": ("chromium",),
+    "brave": ("brave-browser", "brave"),
+    "vivaldi": ("vivaldi-stable", "vivaldi"),
+    "microsoft-edge": ("microsoft-edge",),
+    "opera": ("opera",),
+}
+FOCUS_DELAYS = (0.0, 0.35, 0.7)
 
 
 def default_browser():
@@ -349,10 +368,42 @@ def desktop_exec(entry):
     return None
 
 
-def browser_binary():
-    """Mirror omarchy-launch-webapp's browser resolution: the default browser
-    when it is Chromium-based, otherwise the first installed fallback. Returns
-    None when there is no Chromium-based browser to open the web app with."""
+def resolve_executable(program):
+    """Return an executable path for `program` if it exists, else None."""
+    if not program:
+        return None
+    resolved = program if os.path.isabs(program) else shutil.which(program)
+    if resolved and os.access(resolved, os.X_OK):
+        return resolved
+    return None
+
+
+def browser_binary(browser="default"):
+    """Resolve the browser executable to launch Proton Mail with.
+
+    When `browser` is "default" (the upstream default), mirrors
+    omarchy-launch-webapp's resolution: the default browser when it is
+    Chromium-based, otherwise the first installed fallback.
+
+    When `browser` names a pinned browser in BROWSER_SPECS (e.g. "helium"),
+    resolves strictly to that browser without altering PATH, XDG_*, BROWSER,
+    or the system default browser, and never falls back to another browser.
+    """
+    choice = (browser or "default").strip().lower()
+    if choice in BROWSER_SPECS:
+        spec = BROWSER_SPECS[choice]
+        for entry in spec["desktops"]:
+            resolved = resolve_executable(desktop_exec(entry))
+            if resolved:
+                return resolved
+        for binary in spec["bins"]:
+            resolved = resolve_executable(binary)
+            if resolved:
+                return resolved
+        return None
+    if choice != "default":
+        raise ValueError("unsupported browser: %s" % browser)
+
     candidates = list(FALLBACK_BROWSERS)
     default = default_browser()
     if default.startswith(CHROMIUM_BROWSERS):
@@ -364,16 +415,37 @@ def browser_binary():
     return None
 
 
-def browser_command():
-    program = browser_binary()
+def resolve_focus_classes(browser="default"):
+    """Window classes (lowercased) to match when focusing the target browser."""
+    choice = (browser or "default").strip().lower()
+    if choice in BROWSER_SPECS:
+        return BROWSER_SPECS[choice]["classes"]
+    default = default_browser().lower()
+    for prefix, classes in DEFAULT_BROWSER_CLASSES.items():
+        if default.startswith(prefix):
+            return classes
+    return ()
+
+
+def notify_error(message):
+    try:
+        subprocess.run(["omarchy-notification-send", "-u", "critical", "-g", "\U000f01ee",
+                        "Proton Mail", message], timeout=5,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+
+def browser_command(browser="default"):
+    choice = (browser or "default").strip().lower()
+    program = browser_binary(choice)
     if not program:
-        message = "A Chromium-based browser is needed (Brave, Chrome, Chromium)"
-        try:
-            subprocess.run(["omarchy-notification-send", "-g", "\U000f01ee",
-                            "Proton Mail", message], timeout=5,
-                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        except (OSError, subprocess.SubprocessError):
-            pass
+        if choice in BROWSER_SPECS:
+            label = BROWSER_SPECS[choice]["label"]
+            message = "%s browser is not installed; refusing to fall back to another browser." % label
+        else:
+            message = "A Chromium-based browser is needed (Brave, Chrome, Chromium)"
+        notify_error(message)
         raise SystemExit("omarchy-protonmail-broker: %s" % message)
     os.makedirs(PROFILE_DIR, mode=0o700, exist_ok=True)
     return [program, "--app=" + MAIL_URL, "--user-data-dir=" + PROFILE_DIR]
@@ -461,14 +533,107 @@ def same_link(requested, clicked):
                for param in (r.query.split("&") if r.query else []))
 
 
-def open_in_default_browser(url):
+def find_browser_window(clients, classes):
+    """Return the first window address matching `classes`, excluding Proton Mail."""
+    if not isinstance(clients, list) or not classes:
+        return None
+    wanted = {c.lower() for c in classes if c}
+    for client in clients:
+        if not isinstance(client, dict):
+            continue
+        cls = (client.get("class") or "").lower()
+        init_cls = (client.get("initialClass") or "").lower()
+        if "mail.proton" in cls or "mail.proton" in init_cls:
+            continue
+        if cls in wanted or init_cls in wanted:
+            addr = client.get("address")
+            if isinstance(addr, str) and addr:
+                return addr
+    return None
+
+
+def focus_browser_window(browser="default", classes=None, delays=FOCUS_DELAYS,
+                         runner=subprocess.run, sleeper=time.sleep):
+    """Focus a non-Proton window of the target browser in Hyprland.
+
+    Tries Hyprland's Lua dispatch (`hl.dsp.focus`) first and falls back to the
+    legacy `focuswindow` command. Retries briefly for cold launches.
+    """
+    target_classes = tuple(classes) if classes is not None else resolve_focus_classes(browser)
+    if not target_classes:
+        return None
+    for delay in delays:
+        if delay:
+            sleeper(delay)
+        try:
+            proc = runner(["hyprctl", "clients", "-j"], capture_output=True,
+                          text=True, timeout=3)
+            if proc.returncode != 0 or not proc.stdout:
+                continue
+            clients = json.loads(proc.stdout)
+        except (OSError, subprocess.SubprocessError, ValueError):
+            continue
+        addr = find_browser_window(clients, target_classes)
+        if not addr:
+            continue
+        lua_cmd = ["hyprctl", "dispatch",
+                   'hl.dsp.focus({ window = "address:%s" })' % addr]
+        legacy_cmd = ["hyprctl", "dispatch", "focuswindow", "address:" + addr]
+        try:
+            result = runner(lua_cmd, timeout=3,
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            if getattr(result, "returncode", 0) != 0:
+                runner(legacy_cmd, timeout=3,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except (OSError, subprocess.SubprocessError):
+            try:
+                runner(legacy_cmd, timeout=3,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            except (OSError, subprocess.SubprocessError):
+                pass
+        return addr
+    return None
+
+
+def open_in_browser(url, browser="default", focus=False, binary=None,
+                    runner=subprocess.run, focus_fn=None):
+    """Open a clicked http(s) URL in the default or pinned browser.
+
+    Refuses non-http(s) URLs. When a pinned browser is configured, passes `--`
+    before the URL so it can never be parsed as a CLI flag. When `focus` is
+    True, focuses the target browser window asynchronously so the broker
+    worker thread is never blocked.
+    """
+    if not isinstance(url, str) or not url.startswith(("http://", "https://")):
+        log("refusing to forward non-http(s) URL: %r" % (url,))
+        return False
+
+    choice = (browser or "default").strip().lower()
+    if choice == "default":
+        cmd = ["setsid", "-f", "xdg-open", url]
+    else:
+        program = binary or browser_binary(choice)
+        if not program:
+            log("pinned browser %r is not available; refusing to forward link" % (choice,))
+            return False
+        cmd = ["setsid", "-f", program, "--", url]
+
     # setsid -f forks and returns at once, so the child is reaped here and
     # the opener is not left behind as a zombie of the broker.
     try:
-        subprocess.run(["setsid", "-f", "xdg-open", url], timeout=5,
-                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        runner(cmd, timeout=5, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     except (OSError, subprocess.SubprocessError) as e:
         log("could not forward a link: %r" % e)
+        return False
+
+    if focus:
+        target = focus_fn if focus_fn is not None else (lambda: focus_browser_window(choice))
+        threading.Thread(target=target, daemon=True).start()
+    return True
+
+
+def open_in_default_browser(url):
+    return open_in_browser(url, browser="default", focus=False)
 
 
 PAGES_ONLY = [{"type": "page", "exclude": False}, {"exclude": True}]
@@ -520,9 +685,9 @@ class Forwarder:
     in process() and sweep(), outside the pipe's read loop.
     """
 
-    def __init__(self, cdp, opener=open_in_default_browser, clock=time.monotonic):
+    def __init__(self, cdp, opener=None, clock=time.monotonic):
         self.cdp = cdp
-        self.opener = opener
+        self.opener = open_in_default_browser if opener is None else opener
         self.clock = clock
         self.auto = False      # browser-level auto-attach is on
         self.strays = None     # sessions auto-attach made to existing pages
@@ -933,14 +1098,14 @@ def run_job(cdp, job):
     job.result.put(response)
 
 
-def worker(cdp, jobs, stop):
+def worker(cdp, jobs, stop, opener=None):
     """Owns the CDP pipe: answers queued client jobs one at a time and runs
     the link sweep between them whenever it is due, so neither can starve the
     other. There is exactly one reader of the pipe (call(), here
     in the worker): when there is no job it waits on the pipe itself, so a
     new window is dealt with as it appears. Losing the pipe sets `stop` so
     the main thread shuts the broker down."""
-    forwarder = Forwarder(cdp)
+    forwarder = Forwarder(cdp, opener=opener)
     last_sweep = 0.0
     try:
         while not stop.is_set():
@@ -1024,9 +1189,42 @@ def validate_runtime_dir():
     return dir_fd
 
 
-def run_plain():
+def parse_args(argv):
+    """Parse broker CLI options.
+
+    Returns (plain, browser, focus_on_link_open).
+    """
+    usage = "usage: omarchy-protonmail-broker [--plain] [--browser <default|helium>] [--focus-on-link-open]"
+    plain = False
+    browser = "default"
+    focus_on_link_open = False
+    i = 0
+    while i < len(argv):
+        arg = argv[i]
+        if arg == "--plain":
+            plain = True
+        elif arg == "--focus-on-link-open":
+            focus_on_link_open = True
+        elif arg == "--browser":
+            if i + 1 >= len(argv):
+                raise SystemExit(usage)
+            i += 1
+            browser = argv[i].strip().lower()
+        elif arg.startswith("--browser="):
+            browser = arg.split("=", 1)[1].strip().lower()
+        else:
+            raise SystemExit(usage)
+        i += 1
+
+    if browser != "default" and browser not in BROWSER_SPECS:
+        raise SystemExit("omarchy-protonmail-broker: unsupported browser %r (expected default or %s)"
+                         % (browser, ", ".join(sorted(BROWSER_SPECS))))
+    return plain, browser, focus_on_link_open
+
+
+def run_plain(browser="default"):
     """Open the web app with no DevTools channel and become the browser."""
-    command = browser_command()
+    command = browser_command(browser)
     try:
         os.execvp(command[0], command)
     except OSError as e:
@@ -1036,17 +1234,19 @@ def run_plain():
 def main():
     import fcntl
 
-    if sys.argv[1:] == ["--plain"]:
-        run_plain()
-    if sys.argv[1:]:
-        raise SystemExit("usage: omarchy-protonmail-broker [--plain]")
+    plain, browser, focus_on_link_open = parse_args(sys.argv[1:])
+    if plain:
+        run_plain(browser)
 
     global RUNTIME_DIR
     dir_fd = validate_runtime_dir()
     RUNTIME_DIR = "/proc/self/fd/%d" % dir_fd
     globals()["RUNTIME_FD"] = dir_fd
 
-    command = browser_command()
+    command = browser_command(browser)
+    pinned_binary = command[0] if browser != "default" else None
+    opener = lambda url: open_in_browser(
+        url, browser=browser, focus=focus_on_link_open, binary=pinned_binary)
 
     lock_fd = os.open(LOCK_NAME, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600, dir_fd=dir_fd)
     try:
@@ -1081,7 +1281,7 @@ def main():
 
     jobs = queue.Queue(MAX_PENDING_JOBS)
     stop = threading.Event()
-    threading.Thread(target=worker, args=(cdp, jobs, stop), daemon=True).start()
+    threading.Thread(target=worker, args=(cdp, jobs, stop, opener), daemon=True).start()
 
     while True:
         # Browser gone (or the pipe died) -> our work here is done.
