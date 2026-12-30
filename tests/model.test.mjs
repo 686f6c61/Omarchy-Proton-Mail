@@ -107,6 +107,11 @@ test("settings stored as strings are read as what they mean", () => {
   assert.equal(Model.settingInt("7", 5, 1, 20), 7)
   assert.equal(Model.settingInt("nope", 5, 1, 20), 5)
   assert.equal(Model.settingInt(500, 5, 1, 20), 20)
+  assert.equal(Model.settingBrowser("helium"), "helium")
+  assert.equal(Model.settingBrowser("  HELIUM "), "helium")
+  assert.equal(Model.settingBrowser("default"), "default")
+  assert.equal(Model.settingBrowser("firefox"), "default")
+  assert.equal(Model.settingBrowser(undefined), "default")
 })
 
 test("localPath turns a file URL into a path", () => {

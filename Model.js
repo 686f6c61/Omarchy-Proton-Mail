@@ -93,6 +93,11 @@ function settingInt(value, fallback, min, max) {
   return Math.max(min, Math.min(max, n))
 }
 
+function settingBrowser(value) {
+  var b = text(value).trim().toLowerCase()
+  return b === "helium" ? "helium" : "default"
+}
+
 // A file:// URL from Qt.resolvedUrl() as a plain filesystem path.
 function localPath(url) {
   var path = text(url).replace(/^file:\/\//, "")

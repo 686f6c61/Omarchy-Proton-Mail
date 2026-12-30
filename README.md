@@ -129,6 +129,8 @@ omarchy bar set io.github.686f6c61.proton-mail notify false
 omarchy bar set io.github.686f6c61.proton-mail showMessages true
 omarchy bar set io.github.686f6c61.proton-mail recentCount 7
 omarchy bar set io.github.686f6c61.proton-mail nickname "My mail"
+omarchy bar set io.github.686f6c61.proton-mail browser helium
+omarchy bar set io.github.686f6c61.proton-mail focusOnLinkOpen true
 ```
 
 - `notify` (default `true`): desktop notification when the count goes up.
@@ -136,6 +138,14 @@ omarchy bar set io.github.686f6c61.proton-mail nickname "My mail"
 - `recentCount` (1–20, default 5): how many messages to list.
 - `nickname` (default empty): text for the panel header when nothing is
   unread, instead of "All caught up".
+- `browser` (`"default"` or `"helium"`, default `"default"`): pin Proton Mail
+  and clicked links to Helium without changing your system default browser.
+- `focusOnLinkOpen` (default `false`): in Hyprland, focus the browser window
+  (never Proton Mail itself) after a clicked link opens.
+
+Running `bin/omarchy-protonmail-focus-or-launch --auto` reads `showMessages`,
+`browser` and `focusOnLinkOpen` from `shell.json`, or you can pass
+`--browser helium --focus-on-link-open` directly.
 
 ## Troubleshooting
 

@@ -648,5 +648,184 @@ class Client(unittest.TestCase):
         })
 
 
+class BrowserPinning(unittest.TestCase):
+    def test_parse_args_supports_browser_and_focus_flags(self):
+        self.assertEqual(broker.parse_args([]), (False, "default", False))
+        self.assertEqual(broker.parse_args(["--plain"]), (True, "default", False))
+        self.assertEqual(
+            broker.parse_args(["--browser", "helium", "--focus-on-link-open"]),
+            (False, "helium", True),
+        )
+        self.assertEqual(
+            broker.parse_args(["--plain", "--browser=HELIUM"]),
+            (True, "helium", False),
+        )
+        with self.assertRaises(SystemExit):
+            broker.parse_args(["--browser", "chrome"])
+        with self.assertRaises(SystemExit):
+            broker.parse_args(["--browser"])
+        with self.assertRaises(SystemExit):
+            broker.parse_args(["--unknown"])
+
+    def test_default_browser_resolution_uses_fallback_chain(self):
+        orig_default, orig_exec = broker.default_browser, broker.desktop_exec
+        try:
+            broker.default_browser = lambda: "firefox.desktop"
+            broker.desktop_exec = lambda entry: "/usr/bin/chromium" if entry == "chromium.desktop" else None
+            self.assertEqual(broker.browser_binary("default"), "/usr/bin/chromium")
+        finally:
+            broker.default_browser, broker.desktop_exec = orig_default, orig_exec
+
+    def test_helium_resolution_refuses_fallback_to_other_browsers(self):
+        orig_exec, orig_which, orig_access = broker.desktop_exec, broker.shutil.which, os.access
+        try:
+            broker.desktop_exec = lambda entry: "/usr/bin/google-chrome" if "chrome" in entry else None
+            broker.shutil.which = lambda name: None
+            self.assertIsNone(broker.browser_binary("helium"))
+
+            broker.desktop_exec = lambda entry: "/usr/bin/helium-browser" if entry == "helium.desktop" else None
+            os.access = lambda path, mode: path == "/usr/bin/helium-browser"
+            self.assertEqual(broker.browser_binary("helium"), "/usr/bin/helium-browser")
+
+            broker.desktop_exec = lambda entry: None
+            broker.shutil.which = lambda name: "/opt/helium/helium" if name == "helium" else None
+            os.access = lambda path, mode: path == "/opt/helium/helium"
+            self.assertEqual(broker.browser_binary("helium"), "/opt/helium/helium")
+        finally:
+            broker.desktop_exec, broker.shutil.which, os.access = orig_exec, orig_which, orig_access
+
+    def test_open_in_browser_default_vs_pinned_and_refuses_non_http(self):
+        calls = []
+
+        def fake_run(cmd, **kwargs):
+            calls.append(cmd)
+            return subprocess.CompletedProcess(cmd, 0)
+
+        log, broker.log = broker.log, lambda message: None
+        try:
+            self.assertTrue(broker.open_in_browser("https://example.org/a", browser="default", runner=fake_run))
+            self.assertEqual(calls[-1], ["setsid", "-f", "xdg-open", "https://example.org/a"])
+
+            self.assertTrue(broker.open_in_browser(
+                "http://example.org/--flag", browser="helium", binary="/usr/bin/helium-browser", runner=fake_run))
+            self.assertEqual(calls[-1], ["setsid", "-f", "/usr/bin/helium-browser", "--", "http://example.org/--flag"])
+
+            count_before = len(calls)
+            for bad in ("file:///etc/passwd", "javascript:alert(1)", "about:blank", None, 42):
+                self.assertFalse(broker.open_in_browser(bad, browser="helium", binary="/usr/bin/helium-browser", runner=fake_run))
+            self.assertEqual(len(calls), count_before)
+
+            orig_bin = broker.browser_binary
+            try:
+                broker.browser_binary = lambda choice: None
+                self.assertFalse(broker.open_in_browser("https://example.org/b", browser="helium", runner=fake_run))
+            finally:
+                broker.browser_binary = orig_bin
+            self.assertEqual(len(calls), count_before)
+        finally:
+            broker.log = log
+
+    def test_open_in_browser_triggers_focus_async(self):
+        called = threading.Event()
+        calls = []
+
+        def fake_run(cmd, **kwargs):
+            calls.append(cmd)
+            return subprocess.CompletedProcess(cmd, 0)
+
+        ok = broker.open_in_browser(
+            "https://example.org/page",
+            browser="helium",
+            focus=True,
+            binary="/usr/bin/helium-browser",
+            runner=fake_run,
+            focus_fn=called.set,
+        )
+        self.assertTrue(ok)
+        self.assertTrue(called.wait(timeout=2.0))
+        self.assertEqual(calls, [["setsid", "-f", "/usr/bin/helium-browser", "--", "https://example.org/page"]])
+
+    def test_find_browser_window_excludes_proton_mail(self):
+        clients = [
+            {"class": "helium-mail.proton.me__-Default", "initialClass": "helium-mail.proton.me__-Default", "address": "0x111"},
+            {"class": "custom", "initialClass": "mail.proton.me", "address": "0x222"},
+            {"class": "helium-notes", "initialClass": "helium-notes", "address": "0x333"},
+            {"class": "helium", "initialClass": "helium", "address": "0x444"},
+        ]
+        self.assertEqual(broker.find_browser_window(clients, ("helium",)), "0x444")
+        self.assertIsNone(broker.find_browser_window(clients[:3], ("helium",)))
+
+    def test_focus_browser_window_prefers_lua_and_falls_back_to_legacy(self):
+        commands = []
+        sleeps = []
+        responses = [
+            json.dumps([{"class": "helium-mail.proton.me__-Default", "address": "0x111"}]),
+            json.dumps([
+                {"class": "helium-mail.proton.me__-Default", "address": "0x111"},
+                {"class": "helium", "address": "0xabc"},
+            ]),
+        ]
+
+        def fake_run(cmd, **kwargs):
+            commands.append(cmd)
+            if cmd == ["hyprctl", "clients", "-j"]:
+                return subprocess.CompletedProcess(cmd, 0, stdout=responses.pop(0))
+            if "hl.dsp.focus" in cmd[2]:
+                return subprocess.CompletedProcess(cmd, 1)
+            return subprocess.CompletedProcess(cmd, 0)
+
+        addr = broker.focus_browser_window(
+            browser="helium",
+            delays=(0.0, 0.35, 0.7),
+            runner=fake_run,
+            sleeper=sleeps.append,
+        )
+        self.assertEqual(addr, "0xabc")
+        self.assertEqual(sleeps, [0.35])
+        self.assertEqual(commands[2], ["hyprctl", "dispatch", 'hl.dsp.focus({ window = "address:0xabc" })'])
+        self.assertEqual(commands[3], ["hyprctl", "dispatch", "focuswindow", "address:0xabc"])
+
+    def test_focus_browser_window_returns_none_when_missing(self):
+        sleeps = []
+
+        def fake_run(cmd, **kwargs):
+            return subprocess.CompletedProcess(cmd, 0, stdout="[]")
+
+        addr = broker.focus_browser_window(
+            browser="helium",
+            delays=(0.0, 0.35, 0.7),
+            runner=fake_run,
+            sleeper=sleeps.append,
+        )
+        self.assertIsNone(addr)
+        self.assertEqual(sleeps, [0.35, 0.7])
+
+    def test_forwarder_uses_pinned_opener_for_clicked_link(self):
+        opened = []
+        cdp = FakeCdp([MAIL])
+        fwd = broker.Forwarder(
+            cdp,
+            opener=lambda url: broker.open_in_browser(
+                url,
+                browser="helium",
+                binary="/usr/bin/helium-browser",
+                runner=lambda cmd, **_: opened.append(cmd) or subprocess.CompletedProcess(cmd, 0),
+            ),
+            clock=lambda: 100.0,
+        )
+        fwd.sweep()
+        log, broker.log = broker.log, lambda message: None
+        try:
+            cdp.window_open("mail", LINK)
+            cdp.new_window("tab", "mail")
+            fwd.process()
+            cdp.first_request("tab", LINK)
+            fwd.process()
+        finally:
+            broker.log = log
+        self.assertEqual(opened, [["setsid", "-f", "/usr/bin/helium-browser", "--", LINK]])
+        self.assertEqual(cdp.closed, ["tab"])
+
+
 if __name__ == "__main__":
     unittest.main()

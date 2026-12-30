@@ -34,10 +34,18 @@ Panel {
   readonly property bool showMessages: Model.settingBool(root.setting("showMessages", false), false)
   readonly property int recentCount: Model.settingInt(root.setting("recentCount", 5), 5, 1, Model.MAX_MESSAGES)
   readonly property string nickname: Model.text(root.setting("nickname", "")).trim().slice(0, 60)
+  readonly property string browser: Model.settingBrowser(root.setting("browser", "default"))
+  readonly property bool focusOnLinkOpen: Model.settingBool(root.setting("focusOnLinkOpen", false), false)
 
   readonly property string launchScript: Model.localPath(Qt.resolvedUrl("bin/omarchy-protonmail-focus-or-launch"))
   readonly property string recentScript: Model.localPath(Qt.resolvedUrl("bin/omarchy-protonmail-recent"))
-  readonly property var launchCommand: root.showMessages ? [root.launchScript, "--messages"] : [root.launchScript]
+  readonly property var launchCommand: {
+    var cmd = [root.launchScript]
+    if (root.showMessages) cmd.push("--messages")
+    if (root.browser !== "default") cmd.push("--browser", root.browser)
+    if (root.focusOnLinkOpen) cmd.push("--focus-on-link-open")
+    return cmd
+  }
 
   // Every open window, reduced to what the count needs. Reading the titles
   // here is what makes the binding follow them.
